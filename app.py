@@ -9,6 +9,7 @@ import streamlit as st
 import data
 import espn_data as E
 import watcher
+import features
 from model import LeagueModel, form
 
 st.set_page_config(page_title="Apuestas fútbol: estadísticas", page_icon="⚽", layout="wide")
@@ -212,7 +213,31 @@ if tabs[1].open:
         c[4].metric("Córners esperados", f'{p.get("córners local", 0):.1f} - {p.get("córners visitante", 0):.1f}')
         c[5].metric("Amarillas esperadas", f'{p.get("tarjetas local", 0):.1f} - {p.get("tarjetas visitante", 0):.1f}')
 
-        s1, s2, s3, s4, s5 = st.tabs(["Mercados", f"🏠 {home}", f"✈️ {away}", "Alineaciones y bajas", "Cara a cara"])
+        s1, s6, s2, s3, s4, s5 = st.tabs(["Mercados", "Contexto y estilo", f"🏠 {home}", f"✈️ {away}", "Alineaciones y bajas", "Cara a cara"])
+        with s6:
+            st.markdown("**Clasificación, forma y rendimiento contra rivales de nivel parecido** (liga, temporada actual)")
+            st.dataframe(features.context(df, home, away))
+            st.caption("«Nivel del rival hoy»: en qué tercio de la tabla está el rival. Debajo, cómo le ha ido a cada equipo "
+                       "jugando en su condición de hoy (casa/fuera) contra rivales de ese tercio.")
+            if teams:
+                st.markdown("**Forma de jugar** (medias por partido, todas las competiciones de la temporada)")
+                cols = st.columns(2)
+                for col, side in zip(cols, ("home", "away")):
+                    lg_, _ = tlog(teams[side]["id"], slug)
+                    with col:
+                        st.markdown(f"**{teams[side]['displayName']}**")
+                        if lg_.empty:
+                            st.caption("Sin datos.")
+                            continue
+                        prof, tags = E.style(lg_)
+                        if tags:
+                            st.info(" · ".join(tags))
+                        st.dataframe(prof.rename("Valor"))
+                st.caption("Etiquetas orientativas por umbrales fijos. Las transiciones se aproximan con poca posesión + muchos goles: "
+                           "no hay datos públicos gratuitos de contraataques.")
+            st.warning("Estos factores se muestran pero no cambian la probabilidad: en el backtest (7.000 partidos) no mejoraron "
+                       "de forma fiable lo que ya dicen las cuotas (las casas ya los tienen en cuenta). Ver backtest_contexto.py.",
+                       title="Por qué no entran en el cálculo")
         with s1:
             a, b = st.columns([2, 1])
             m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)

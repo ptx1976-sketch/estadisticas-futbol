@@ -95,7 +95,7 @@ TEAM_STATS = {"totalShots": "Tiros", "shotsOnTarget": "Tiros a puerta", "wonCorn
               "foulsCommitted": "Faltas", "yellowCards": "Amarillas", "redCards": "Rojas",
               "offsides": "Fueras de juego", "saves": "Paradas", "possessionPct": "Posesión %",
               "blockedShots": "Tiros bloqueados", "totalTackles": "Entradas", "interceptions": "Intercepciones",
-              "totalPasses": "Pases"}
+              "totalPasses": "Pases", "totalLongBalls": "Balones largos", "totalCrosses": "Centros"}
 PLAYER_STATS = {"appearances": "PJ", "subIns": "Suplente", "totalGoals": "Goles", "goalAssists": "Asist",
                 "totalShots": "Tiros", "shotsOnTarget": "A puerta", "yellowCards": "Amarillas", "redCards": "Rojas",
                 "foulsCommitted": "Faltas", "foulsSuffered": "Faltas recibidas", "offsides": "Fueras de juego",
@@ -178,6 +178,44 @@ def player_summary(pl):
     for c in ("Goles", "Tiros", "A puerta", "Amarillas", "Faltas"):
         g[f"{c}/PJ"] = (g[c] / g["PJ"].clip(lower=1)).round(2)
     return g.sort_values(["PJ", "Goles"], ascending=False)
+
+
+def style(log):
+    """Perfil de juego aproximado a partir de las medias por partido (ESPN)."""
+    m = log.select_dtypes("number").mean()
+    g = lambda k: m.get(k, np.nan) if m.get(k, 0) else np.nan  # ESPN da 0 cuando no tiene el dato en algunas ligas
+    pos, passes = g("Posesión %"), g("Pases")
+    longs = g("Balones largos") / passes * 100 if passes else np.nan
+    press = g("Entradas") + g("Intercepciones")
+    rows = {
+        "Posesión %": pos, "Pases por partido": passes, "% balones largos": longs, "Centros por partido": g("Centros"),
+        "Tiros a favor / en contra": f'{g("Tiros"):.1f} / {g("Tiros (rival)"):.1f}',
+        "A puerta a favor / en contra": f'{g("Tiros a puerta"):.1f} / {g("Tiros a puerta (rival)"):.1f}',
+        "Goles a favor / en contra": f'{g("Goles"):.2f} / {g("Goles (rival)"):.2f}',
+        "Entradas + intercepciones": press, "Fueras de juego": g("Fueras de juego"), "Faltas": g("Faltas"),
+    }
+    tags = []
+    # shortcut: umbrales orientativos fijos, no comparados con la media de cada liga
+    if pos >= 55:
+        tags.append("domina el balón")
+    elif pos <= 46:
+        tags.append("cede el balón" + (" y es peligroso a la contra (transiciones)" if g("Goles") >= 1.3 else ""))
+    if longs >= 15:
+        tags.append("juego directo (muchos balones largos)")
+    elif longs <= 9:
+        tags.append("juego elaborado (pase corto)")
+    if g("Centros") >= 20:
+        tags.append("ataca mucho por bandas (centros)")
+    if press >= 28:
+        tags.append("defensa activa / presión (muchas recuperaciones)")
+    if g("Goles (rival)") <= 0.9:
+        tags.append("muy sólido atrás")
+    elif g("Goles (rival)") >= 1.7:
+        tags.append("encaja mucho")
+    if g("Goles") >= 2:
+        tags.append("muy goleador")
+    out = pd.Series({k: (round(v, 1) if isinstance(v, float) else v) for k, v in rows.items()}, dtype=object)
+    return out, tags
 
 
 # ---------- en vivo ----------
