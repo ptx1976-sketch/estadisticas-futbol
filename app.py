@@ -43,19 +43,29 @@ def comps_for(slug):
 def load():
     with ThreadPoolExecutor(5) as ex:
         res = dict(zip(data.LEAGUES, ex.map(data.results, data.LEAGUES)))
-    allm = matches(list(data.ESPN_ONLY))
+    allm = matches(list(SLUG.values()))  # las 12 ligas en ESPN: calendario completo
     for slug in data.ESPN_ONLY:
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
-    fx = data.fixtures()
-    # football-data publica hora de Reino Unido; España (peninsular) va siempre +1 h
-    ko = pd.to_datetime(fx["Date"].dt.strftime("%Y-%m-%d") + " " + fx["Time"].fillna("00:00")) + pd.Timedelta(hours=1)
-    fx["Time"], fx["Date"] = ko.dt.strftime("%H:%M"), ko.dt.normalize()
+    odds = data.fixtures()  # cuotas (solo la jornada en curso de las ligas que publica football-data)
     now = pd.Timestamp.now()
-    up = allm[allm.slug.isin(list(data.ESPN_ONLY)) & (allm.estado == "pre") & (allm.Date < now + pd.Timedelta(days=7))]
-    fx_espn = up.assign(Div=up.slug, Time=up.Date.dt.strftime("%H:%M"), Date=up.Date.dt.normalize())
-    fx = pd.concat([fx, fx_espn[["Div", "Date", "Time", "HomeTeam", "AwayTeam", "id"]]], ignore_index=True)
-    fx = fx[fx["Div"].isin(list(models)) & (fx["Date"] >= now.normalize())]
+    up = allm[(allm.Date >= now.normalize()) & (allm.Date < now.normalize() + pd.Timedelta(days=9))]
+    parts = []
+    for div, slug in SLUG.items():
+        u = up[up.slug == slug].copy()
+        if u.empty:
+            continue
+        if div in data.LEAGUES:  # nombres de football-data (los del modelo) + cuotas si las hay
+            nm = data.name_map(allm[(allm.slug == slug) & (allm.estado == E.FINAL)], res[div])
+            u["HomeTeam"], u["AwayTeam"] = u.HomeTeam.map(nm), u.AwayTeam.map(nm)
+            o = odds[odds.Div == div].drop(columns=["Date", "Time"]).drop_duplicates(["HomeTeam", "AwayTeam"])
+            u = u.drop(columns=[c for c in o.columns if c in u and c not in ("HomeTeam", "AwayTeam")]).merge(
+                o, on=["HomeTeam", "AwayTeam"], how="left")
+        u["Div"] = div
+        parts.append(u)
+    fx = pd.concat(parts, ignore_index=True)
+    fx["Time"], fx["Date"] = fx.Date.dt.strftime("%H:%M"), fx.Date.dt.normalize()
+    fx = fx[fx["Div"].isin(list(models))]
     return res, models, fx.sort_values(["Date", "Time"]).reset_index(drop=True)
 
 
@@ -189,8 +199,17 @@ if tabs[1].open:
         if fx.empty:
             st.info("No hay partidos próximos.")
             st.stop()
-        labels = {i: f'{r["Date"]:%d/%m} {r["Time"]} · {LNAME[r["Div"]]} · {r["HomeTeam"]} - {r["AwayTeam"]}' for i, r in fx.iterrows()}
-        sel = st.selectbox("Partido", list(labels.values()))
+        dname = lambda d: f'{["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][d.weekday()]} {d:%d/%m}'
+        dias = ["Todos"] + [dname(pd.Timestamp(d)) for d in sorted(fx["Date"].unique())]
+        f1, f2 = st.columns(2)
+        dia = f1.selectbox("Día", dias, key="p_dia")
+        liga = f2.selectbox("Liga", ["Todas"] + sorted({LNAME[d] for d in fx["Div"]}), key="p_liga")
+        sub = fx[((fx["Date"].map(dname) == dia) | (dia == "Todos")) & ((fx["Div"].map(LNAME) == liga) | (liga == "Todas"))]
+        if sub.empty:
+            st.info("No hay partidos con ese filtro.")
+            st.stop()
+        labels = {i: f'{r["Date"]:%d/%m} {r["Time"]} · {LNAME[r["Div"]]} · {r["HomeTeam"]} - {r["AwayTeam"]}' for i, r in sub.iterrows()}
+        sel = st.selectbox(f"Partido ({len(labels)})", list(labels.values()), key="p_sel")
         i = next(k for k, v in labels.items() if v == sel)
         r, p = fx.loc[i], preds[i]
         div, home, away = r["Div"], r["HomeTeam"], r["AwayTeam"]
@@ -200,10 +219,7 @@ if tabs[1].open:
         # evento ESPN (ids de equipo para estadísticas por competición, jugadores y alineaciones)
         ev = None
         try:
-            if div in data.ESPN_ONLY:
-                ev = next((e for e in data.espn_events(slug, r["Date"], r["Date"]) if e["id"] == r["id"]), None)
-            else:
-                ev = data.match_event(data.espn_events(slug, fx["Date"].min(), fx["Date"].max()), home, away, r["Date"])
+            ev = next((e for e in data.espn_events(slug, r["Date"], r["Date"]) if e["id"] == r["id"]), None)
         except Exception as e:
             st.warning(f"ESPN no responde ahora mismo: {e}")
         teams = {x["homeAway"]: x["team"] for x in ev["competitions"][0]["competitors"]} if ev else {}

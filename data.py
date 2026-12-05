@@ -163,3 +163,26 @@ def probable_xi(sq):
     ok = sq[sq["Lesión"] == ""].sort_values("Titular", ascending=False)
     gk = ok[ok["Pos"] == "G"].head(1)
     return pd.concat([gk, ok[ok["Pos"] != "G"].head(10)])
+
+
+def name_map(espn_df, fd_df):
+    """Nombre ESPN -> nombre football-data, votando con los partidos ya jugados (misma fecha ±1 día y mismo marcador)."""
+    from collections import Counter, defaultdict
+    votes = defaultdict(Counter)
+    fd = fd_df[fd_df["Date"] >= espn_df["Date"].min() - pd.Timedelta(days=2)]
+    for _, e in espn_df.iterrows():
+        c = fd[((fd["Date"] - e["Date"].normalize()).abs() <= pd.Timedelta(days=1))
+               & (fd["FTHG"] == e["FTHG"]) & (fd["FTAG"] == e["FTAG"])]
+        if c.empty:
+            continue
+        s = c.apply(lambda r: _sim(e["HomeTeam"], r["HomeTeam"]) + _sim(e["AwayTeam"], r["AwayTeam"]), axis=1)
+        if s.max() < 0.8:
+            continue
+        r = c.loc[s.idxmax()]
+        votes[e["HomeTeam"]][r["HomeTeam"]] += 1
+        votes[e["AwayTeam"]][r["AwayTeam"]] += 1
+    out = {k: v.most_common(1)[0][0] for k, v in votes.items()}
+    teams = set(fd_df["HomeTeam"])
+    for t in set(espn_df["HomeTeam"]) | set(espn_df["AwayTeam"]):  # sin votos: el nombre más parecido
+        out.setdefault(t, max(teams, key=lambda x: _sim(t, x)))
+    return out
