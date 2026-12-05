@@ -7,6 +7,15 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import importlib, os, sys
+# Streamlit Cloud, tras un git push, vuelve a ejecutar app.py pero deja en memoria los módulos viejos
+# (ImportError con funciones nuevas). Recargamos los nuestros si su archivo cambió; orden: data antes que espn_data.
+for _n in ("data", "espn_data", "model", "features", "watcher"):
+    _m = sys.modules.get(_n)
+    if _m and os.path.getmtime(_m.__file__) > getattr(_m, "_cargado", 0):
+        _m = importlib.reload(_m)
+        _m._cargado = time.time()
+
 import data
 import espn_data as E
 import watcher
