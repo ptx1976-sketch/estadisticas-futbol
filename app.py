@@ -57,7 +57,7 @@ def load():
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
     odds = data.fixtures()  # cuotas (solo la jornada en curso de las ligas que publica football-data)
-    now = pd.Timestamp.now()
+    now = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None)  # la nube va en UTC; los partidos, en hora de Madrid
     up = allm[(allm.Date >= now.normalize()) & (allm.Date < now.normalize() + pd.Timedelta(days=9))]
     parts = []
     for div, slug in SLUG.items():
@@ -164,6 +164,10 @@ def render_team(team_id, name, key, slug):
 # ---------- página ----------
 res, models, fx = load()
 picks, preds = all_picks()
+# load() se guarda 3 h: al cambiar de día, quitar ya los partidos del día anterior (hora de Madrid)
+hoy = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None).normalize()
+fx = fx[fx["Date"] >= hoy]
+picks = picks[picks["idx"].isin(fx.index)]
 
 st.sidebar.title("⚽ Filtros de apuestas")
 ligas = st.sidebar.multiselect("Ligas", list(LNAME.values()), list(LNAME.values()))
