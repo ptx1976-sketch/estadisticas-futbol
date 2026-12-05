@@ -121,7 +121,8 @@ def match_detail(row, team_id):
             "Rival": row["AwayTeam"] if home else row["HomeTeam"]}
     gf, gc = (row["FTHG"], row["FTAG"]) if home else (row["FTAG"], row["FTHG"])
     team = {**base, "Resultado": "V" if gf > gc else "E" if gf == gc else "D", "Goles": gf, "Goles (rival)": gc}
-    for t in s.get("boxscore", {}).get("teams", []):
+    # primero las propias y después las del rival (ESPN las da en orden local/visitante)
+    for t in sorted(s.get("boxscore", {}).get("teams", []), key=lambda t: t["team"]["id"] != team_id):
         suffix = "" if t["team"]["id"] == team_id else " (rival)"
         for st in t.get("statistics", []):
             if st["name"] in TEAM_STATS:
@@ -214,7 +215,7 @@ def style(log):
         tags.append("encaja mucho")
     if g("Goles") >= 2:
         tags.append("muy goleador")
-    out = pd.Series({k: (round(v, 1) if isinstance(v, float) else v) for k, v in rows.items()}, dtype=object)
+    out = pd.Series({k: ("-" if pd.isna(v) else f"{v:.1f}") if isinstance(v, float) else v for k, v in rows.items()}, dtype=str)
     return out, tags
 
 

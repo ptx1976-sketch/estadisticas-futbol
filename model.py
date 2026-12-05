@@ -68,9 +68,9 @@ class Strength:
         w = 0.5 ** ((ref - d["Date"]).dt.days.clip(lower=0) / HALF_LIFE)
         self.mh = np.average(d[hcol], weights=w)
         self.ma = np.average(d[acol], weights=w)
-        tot = d[hcol] + d[acol]
-        mu, var = tot.mean(), tot.var()
-        self.r = float(np.clip(mu * mu / (var - mu), 5, 500)) if var > mu else 500.0  # dispersión para BN
+        disp = lambda x: float(np.clip(x.mean() ** 2 / (x.var() - x.mean()), 5, 500)) if x.var() > x.mean() else 500.0
+        self.r = disp(d[hcol] + d[acol])  # dispersión del total (binomial negativa)
+        self.rh, self.ra = disp(d[hcol]), disp(d[acol])  # dispersión de cada equipo
 
         def rel(team, val, base):
             g = pd.DataFrame({"t": d[team], "wv": d[val] * w / base, "w": w}).groupby("t").sum()
@@ -94,6 +94,12 @@ class LeagueModel:
         self.goals = Strength(df, "GH", "GA", ref)
         self.corners = Strength(df, "HC", "AC", ref, SHRINK_CORNERS) if "HC" in df else None
         self.cards = Strength(df, "HY", "AY", ref) if "HY" in df else None
+        # para la calculadora de líneas: cualquier estadística con columnas local/visitante
+        self.stats = {"Córners": self.corners, "Amarillas": self.cards}
+        for name, h, a in (("Tiros", "HS", "AS"), ("Tiros a puerta", "HST", "AST"), ("Faltas", "HF", "AF")):
+            if h in df and df[h].notna().sum() > 50:
+                self.stats[name] = Strength(df, h, a, ref, SHRINK_CORNERS)
+        self.stats = {k: v for k, v in self.stats.items() if v is not None}
 
     def predict(self, home, away, odds=None, use_market=True):
         lh, la = self.goals.expect(home, away)
@@ -208,3 +214,19 @@ def form(df, team, n=5):
         gf, gc = (r["FTHG"], r["FTAG"]) if home else (r["FTAG"], r["FTHG"])
         res.append("V" if gf > gc else "E" if gf == gc else "D")
     return "".join(res)
+
+
+def line_probs(lam, r, lines):
+    """Probabilidad de más/menos para varias líneas de una estadística de media lam (binomial negativa)."""
+    p = _nb(max(lam, 1e-6), r, 200)
+    cdf = np.cumsum(p)
+    # Más de L = P(X > L); Menos de L = P(X < L) (con línea entera, el valor exacto no gana ninguna)
+    return pd.DataFrame([{"Línea": L, "Más de": 1 - cdf[int(np.floor(L))], "Menos de": cdf[int(np.ceil(L)) - 1] if L > 0 else 0.0}
+                         for L in lines])
+
+
+def goal_lines(matrix, side, lines):
+    """Igual que line_probs pero para goles, usando la tabla de marcadores (total, local o visitante)."""
+    i, j = np.indices(matrix.shape)
+    v = {"Total": i + j, "Local": i, "Visitante": j}[side]
+    return pd.DataFrame([{"Línea": L, "Más de": matrix[v > L].sum(), "Menos de": matrix[v < L].sum()} for L in lines])

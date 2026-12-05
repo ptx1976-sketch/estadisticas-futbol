@@ -3,6 +3,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -10,7 +11,7 @@ import data
 import espn_data as E
 import watcher
 import features
-from model import LeagueModel, form
+from model import LeagueModel, form, goal_lines, line_probs
 
 st.set_page_config(page_title="Apuestas fútbol: estadísticas", page_icon="⚽", layout="wide")
 
@@ -66,7 +67,8 @@ def all_picks():
         p = models[r["Div"]].predict(r["HomeTeam"], r["AwayTeam"], odds=r if r["Div"] in data.LEAGUES else None)
         preds[idx] = p
         for m in p["markets"]:
-            rows.append({"idx": idx, "Fecha": r["Date"].date(), "Hora": r["Time"], "Liga": LNAME[r["Div"]],
+            rows.append({"idx": idx, "Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}',
+                         "ko": r["Date"] + pd.to_timedelta(r["Time"] + ":00"), "Liga": LNAME[r["Div"]],
                          "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', **m})
     df = pd.DataFrame(rows)
     df["Cuota justa"] = 1 / df["Prob"]
@@ -159,14 +161,17 @@ tabs = st.tabs(["🎯 Mejores apuestas", "📊 Partido", "👥 Equipos", "🧍 J
 if tabs[0].open:
     with tabs[0]:
         f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos) & (picks["Prob"] >= pmin)
-                  & (picks["Cuota justa"] >= cmin)].sort_values("Prob", ascending=False)
+                  & (picks["Cuota justa"] >= cmin)]
+        orden = st.segmented_control("Ordenar por", ["Próximos partidos primero", "Más probables primero"],
+                                     default="Próximos partidos primero", key="orden")
+        f = f.sort_values(["ko", "Prob"], ascending=[True, False]) if orden != "Más probables primero"             else f.sort_values("Prob", ascending=False)
         st.subheader(f"Apuestas más probables ({len(f)})")
         st.caption("Goles anclados a las cuotas del mercado cuando las hay; córners/tarjetas por estadísticas. "
                    "Austria, Noruega y Suecia: solo estadísticas (sin cuotas). 'Mejor cuota' incluye Betfair y casas no españolas.")
-        st.dataframe(f.drop(columns=["idx"]).assign(Prob=lambda d: (d["Prob"] * 100).round(1)), hide_index=True, column_config=PROB_COL)
+        st.dataframe(f.drop(columns=["idx", "ko"]).assign(Prob=lambda d: (d["Prob"] * 100).round(1)), hide_index=True, column_config=PROB_COL)
         st.subheader("Combinada sugerida")
         n = st.select_slider("Número de selecciones (de partidos distintos)", [2, 3, 4, 5], 3)
-        combo = f.drop_duplicates("idx").head(n)
+        combo = f.sort_values("Prob", ascending=False).drop_duplicates("idx").head(n)
         if len(combo) == n:
             p = combo["Prob"].prod()
             st.dataframe(combo[["Partido", "Mercado", "Prob", "Cuota", "Cuota justa"]].assign(Prob=lambda d: (d.Prob * 100).round(1)),
@@ -249,6 +254,47 @@ if tabs[1].open:
             b.markdown("**Resultados más probables**")
             b.dataframe(pd.DataFrame([(s, pct(v)) for v, s in top], columns=["Marcador", "Prob"]), hide_index=True)
             b.markdown(f"**Forma liga (últ. 5):** {home} `{form(df, home)}` · {away} `{form(df, away)}`")
+
+            st.markdown("#### 🧮 Calculadora: cualquier estadística y cualquier línea")
+            mdl = models[div]
+            k1, k2, k3, k4 = st.columns(4)
+            stat = k1.selectbox("Estadística", ["Goles"] + list(mdl.stats), key="calc_stat")
+            amb = k2.selectbox("De quién", ["Total", "Local", "Visitante"], key="calc_amb")
+            if stat == "Goles":
+                lh, la = p["xG local"], p["xG visitante"]
+            else:
+                sm = mdl.stats[stat]
+                lh, la = sm.expect(home, away)
+            lam = {"Total": lh + la, "Local": lh, "Visitante": la}[amb]
+            line = k3.number_input("Línea (ej. 6.5)", 0.5, 150.5, float(np.floor(lam)) + 0.5, 1.0,
+                                   key=f"calc_line_{stat}_{amb}_{i}")
+            casa = k4.number_input("Cuota de tu casa (opcional)", 0.0, 100.0, 0.0, 0.05, key="calc_casa")
+            near = sorted({max(0.5, float(np.floor(lam)) + 0.5 + d) for d in range(-3, 4)} | {line})
+            if stat == "Goles":
+                tbl = goal_lines(p["matrix"], amb, near)
+            else:
+                tbl = line_probs(lam, {"Total": sm.r, "Local": sm.rh, "Visitante": sm.ra}[amb], near)
+            sel_ = tbl[tbl["Línea"] == line].iloc[0]
+            c1, c2, c3 = st.columns(3)
+            c1.metric(f"{stat} esperados ({amb.lower()})", f"{lam:.2f}")
+            c2.metric(f"Más de {line:g}", pct(sel_["Más de"]), f'cuota justa {1 / max(sel_["Más de"], 1e-9):.2f}',
+                      delta_color="off")
+            c3.metric(f"Menos de {line:g}", pct(sel_["Menos de"]), f'cuota justa {1 / max(sel_["Menos de"], 1e-9):.2f}',
+                      delta_color="off")
+            if casa > 1:
+                ev_mas, ev_menos = sel_["Más de"] * casa - 1, sel_["Menos de"] * casa - 1
+                st.info(f"Con cuota {casa:.2f}: apostar a **Más de {line:g}** rinde {ev_mas:+.1%} a la larga; "
+                        f"a **Menos de {line:g}** {ev_menos:+.1%}. Positivo = la casa paga más de lo justo según el modelo.")
+            st.dataframe(tbl.assign(**{"Cuota justa más": 1 / tbl["Más de"].clip(lower=1e-9),
+                                       "Cuota justa menos": 1 / tbl["Menos de"].clip(lower=1e-9),
+                                       "Más de": (tbl["Más de"] * 100).round(1), "Menos de": (tbl["Menos de"] * 100).round(1)}),
+                         hide_index=True, column_config={"Más de": st.column_config.NumberColumn("Más de %", format="%.1f%%"),
+                                                         "Menos de": st.column_config.NumberColumn("Menos de %", format="%.1f%%"),
+                                                         "Cuota justa más": st.column_config.NumberColumn(format="%.2f"),
+                                                         "Cuota justa menos": st.column_config.NumberColumn(format="%.2f")})
+            st.caption("Cuota justa = 1 ÷ probabilidad: es lo mínimo que debería pagar la casa para no perder a la larga. "
+                       "Goles: anclados a las cuotas del mercado. Resto: estadísticas de liga (local en casa, visitante fuera), "
+                       "comprobado en backtest: cuando dice 75 % sale ≈75 %.")
         for tab, side, name in ((s2, "home", home), (s3, "away", away)):
             with tab:
                 if side in teams:
