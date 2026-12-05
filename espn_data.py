@@ -1,0 +1,194 @@
+"""Datos ESPN: partidos de la temporada en todas las competiciones (liga, copas, UEFA), estadísticas por partido
+de equipos y jugadores (fueras de juego, paradas, posesión…) y marcadores en vivo."""
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
+
+from data import espn
+
+# slug ESPN -> nombre. Ligas + copas + UEFA (los ids de equipo de ESPN son los mismos en todas)
+COMPS = {
+    "eng.1": "Premier League", "esp.1": "LaLiga", "ger.1": "Bundesliga", "ita.1": "Serie A", "fra.1": "Ligue 1",
+    "ned.1": "Eredivisie", "por.1": "Primeira Liga", "tur.1": "Süper Lig", "bel.1": "Pro League (Bélgica)",
+    "aut.1": "Bundesliga Austria", "nor.1": "Eliteserien", "swe.1": "Allsvenskan",
+    "uefa.champions": "Champions League", "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
+    "esp.copa_del_rey": "Copa del Rey", "eng.fa": "FA Cup", "eng.league_cup": "Copa de la Liga (ING)",
+    "ger.dfb_pokal": "DFB Pokal", "ita.coppa_italia": "Coppa Italia", "fra.coupe_de_france": "Copa de Francia",
+    "ned.cup": "Copa (Países Bajos)", "por.taca.portugal": "Taça de Portugal",
+}
+FINAL = "post"
+
+
+def _months(slug):
+    """Meses de la temporada actual de una competición, hasta el mes que viene."""
+    lg = espn(f"{slug}/scoreboard", 1800).get("leagues", [{}])[0]
+    start = pd.Timestamp(lg.get("season", {}).get("startDate", pd.Timestamp.now() - pd.Timedelta(days=200))).tz_localize(None)
+    end = pd.Timestamp.now() + pd.DateOffset(months=1)
+    return pd.period_range(start, end, freq="M")
+
+
+def _month_events(slug, m):
+    past = m < pd.Timestamp.now().to_period("M")
+    try:
+        return espn(f"{slug}/scoreboard?dates={m:%Y%m}&limit=500", 30 * 86400 if past else 900).get("events", [])
+    except Exception:
+        return []
+
+
+def _stat(comp, name):
+    v = next((s.get("displayValue") for s in comp.get("statistics", []) if s["name"] == name), None)
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def event_row(e, slug):
+    c = e["competitions"][0]
+    t = {x["homeAway"]: x for x in c["competitors"]}
+    h, a = t["home"], t["away"]
+    cards = {}
+    for d in c.get("details", []):
+        txt = d.get("type", {}).get("text", "")
+        k = "Y" if "Yellow" in txt else "R" if "Red" in txt else None
+        if k:
+            key = (d.get("team", {}).get("id"), k)
+            cards[key] = cards.get(key, 0) + 1
+    st = e["status"]["type"]
+    hg, ag = pd.to_numeric(h.get("score"), errors="coerce"), pd.to_numeric(a.get("score"), errors="coerce")
+    return {
+        "id": e["id"], "slug": slug, "Competición": COMPS.get(slug, slug),
+        "Date": pd.Timestamp(e["date"]).tz_convert("Europe/Madrid").tz_localize(None), "estado": st["state"],
+        "HomeTeam": h["team"]["displayName"], "AwayTeam": a["team"]["displayName"],
+        "home_id": h["team"]["id"], "away_id": a["team"]["id"],
+        "FTHG": hg, "FTAG": ag, "FTR": "H" if hg > ag else "A" if hg < ag else "D",
+        "HS": _stat(h, "totalShots"), "AS": _stat(a, "totalShots"),
+        "HST": _stat(h, "shotsOnTarget"), "AST": _stat(a, "shotsOnTarget"),
+        "HC": _stat(h, "wonCorners"), "AC": _stat(a, "wonCorners"),
+        "HF": _stat(h, "foulsCommitted"), "AF": _stat(a, "foulsCommitted"),
+        "HY": cards.get((h["team"]["id"], "Y"), 0), "AY": cards.get((a["team"]["id"], "Y"), 0),
+        "HR": cards.get((h["team"]["id"], "R"), 0), "AR": cards.get((a["team"]["id"], "R"), 0),
+    }
+
+
+def season(slug):
+    """Todos los partidos de la temporada de una competición (jugados y próximos)."""
+    jobs = [(slug, m) for m in _months(slug)]
+    with ThreadPoolExecutor(8) as ex:
+        evs = [e for lst in ex.map(lambda j: _month_events(*j), jobs) for e in lst]
+    rows = {e["id"]: event_row(e, slug) for e in evs}
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows.values()).sort_values("Date").reset_index(drop=True)
+
+
+def all_seasons(slugs=None):
+    slugs = slugs or list(COMPS)
+    with ThreadPoolExecutor(6) as ex:
+        dfs = list(ex.map(lambda s: _safe(season, s), slugs))
+    return pd.concat([d for d in dfs if d is not None and not d.empty], ignore_index=True)
+
+
+# ---------- estadísticas por partido (boxscore) ----------
+TEAM_STATS = {"totalShots": "Tiros", "shotsOnTarget": "Tiros a puerta", "wonCorners": "Córners",
+              "foulsCommitted": "Faltas", "yellowCards": "Amarillas", "redCards": "Rojas",
+              "offsides": "Fueras de juego", "saves": "Paradas", "possessionPct": "Posesión %",
+              "blockedShots": "Tiros bloqueados", "totalTackles": "Entradas", "interceptions": "Intercepciones",
+              "totalPasses": "Pases"}
+PLAYER_STATS = {"appearances": "PJ", "subIns": "Suplente", "totalGoals": "Goles", "goalAssists": "Asist",
+                "totalShots": "Tiros", "shotsOnTarget": "A puerta", "yellowCards": "Amarillas", "redCards": "Rojas",
+                "foulsCommitted": "Faltas", "foulsSuffered": "Faltas recibidas", "offsides": "Fueras de juego",
+                "saves": "Paradas", "goalsConceded": "Goles encajados"}
+
+
+def summary(slug, event_id, finished=True):
+    return espn(f"{slug}/summary?event={event_id}", 365 * 86400 if finished else 120)
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def match_detail(row, team_id):
+    """(fila de equipo, filas de jugadores) de un partido jugado, vistas desde team_id."""
+    s = summary(row["slug"], row["id"])
+    home = row["home_id"] == team_id
+    base = {"Fecha": row["Date"], "Competición": row["Competición"], "Condición": "Casa" if home else "Fuera",
+            "Rival": row["AwayTeam"] if home else row["HomeTeam"]}
+    gf, gc = (row["FTHG"], row["FTAG"]) if home else (row["FTAG"], row["FTHG"])
+    team = {**base, "Resultado": "V" if gf > gc else "E" if gf == gc else "D", "Goles": gf, "Goles (rival)": gc}
+    for t in s.get("boxscore", {}).get("teams", []):
+        suffix = "" if t["team"]["id"] == team_id else " (rival)"
+        for st in t.get("statistics", []):
+            if st["name"] in TEAM_STATS:
+                team[TEAM_STATS[st["name"]] + suffix] = _f(st.get("displayValue"))
+    players = []
+    for r in s.get("rosters", []):
+        if r["team"]["id"] != team_id:
+            continue
+        for p in r.get("roster", []):
+            st = {x["name"]: x.get("value") for x in p.get("stats", [])}
+            if not st.get("appearances"):
+                continue
+            players.append({**base, "Jugador": p["athlete"]["displayName"],
+                            "Pos": p.get("position", {}).get("abbreviation", ""), "Titular": int(bool(p.get("starter"))),
+                            **{v: st.get(k, 0) or 0 for k, v in PLAYER_STATS.items()}})
+    return team, players
+
+
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception:
+        return None
+
+
+def team_log(allm, team_id):
+    """Historial de la temporada de un equipo en todas las competiciones: (partidos, jugadores por partido)."""
+    m = allm[((allm.home_id == team_id) | (allm.away_id == team_id)) & (allm.estado == FINAL)]
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda r: _safe(match_detail, r, team_id), [r for _, r in m.iterrows()]))
+    res = [x for x in res if x]
+    teams = pd.DataFrame([t for t, _ in res])
+    players = pd.DataFrame([p for _, ps in res for p in ps])
+    return (teams.sort_values("Fecha") if not teams.empty else teams), players
+
+
+def team_summary(log):
+    """Totales y medias por partido: General / Casa / Fuera."""
+    num = log.select_dtypes("number")
+    out = {}
+    for cond in ("General", "Casa", "Fuera"):
+        d = num if cond == "General" else num[log["Condición"] == cond]
+        out[(cond, f"Total ({len(d)} PJ)")] = d.sum()
+        out[(cond, "Media")] = d.mean()
+    df = pd.DataFrame(out).round(2)
+    pct = [i for i in df.index if "%" in i]
+    df.loc[pct, [c for c in df.columns if c[1] != "Media"]] = np.nan  # sumar porcentajes no tiene sentido
+    return df
+
+
+def player_summary(pl):
+    cols = list(PLAYER_STATS.values()) + ["Titular"]
+    g = pl.groupby(["Jugador", "Pos"])[cols].sum().reset_index()
+    for c in ("Goles", "Tiros", "A puerta", "Amarillas", "Faltas"):
+        g[f"{c}/PJ"] = (g[c] / g["PJ"].clip(lower=1)).round(2)
+    return g.sort_values(["PJ", "Goles"], ascending=False)
+
+
+# ---------- en vivo ----------
+def today(slug, ttl=20):
+    try:
+        return espn(f"{slug}/scoreboard", ttl).get("events", [])
+    except Exception:
+        return []
+
+
+def live_board(slugs, ttl=20):
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda s: [(s, e) for e in today(s, ttl)], slugs))
+    return [x for lst in res for x in lst]
