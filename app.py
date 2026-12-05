@@ -488,18 +488,29 @@ if tabs[6].open:
                 st.toast("Enviada")
             except Exception as e:
                 st.error(f"No se pudo enviar: {e}")
+        # partidos elegibles: los próximos de las 12 ligas + los ya elegidos (aunque estén en juego)
+        cand = {str(r["id"]): {"slug": r["slug"], "label": f'{r["Date"]:%d/%m} {r["Time"]} · {LNAME[r["Div"]]} · {r["HomeTeam"]} - {r["AwayTeam"]}'}
+                for _, r in fx.iterrows()}
+        cand = {**cfg.get("partidos", {}), **cand}
         with st.form("alertas"):
             activo = st.toggle("Alertas activadas", cfg["activo"])
+            modo = st.radio("¿De qué partidos quieres avisos?", watcher.MODOS, watcher.MODOS.index(cfg.get("modo", watcher.MODOS[0])))
+            elegidos = st.multiselect("1) Partidos que quiero seguir", list(cand), [k for k in cfg.get("partidos", {}) if k in cand],
+                                      format_func=lambda k: cand[k]["label"], placeholder="Elige uno o varios partidos")
+            eq = st.text_input("2) Equipos (separados por comas, p. ej.: real madrid, betis)", cfg.get("equipos", ""))
+            comps = st.multiselect("3) Competiciones", list(E.COMPS), [c for c in cfg["competiciones"] if c in E.COMPS],
+                                   format_func=E.COMPS.get, help="Se usan en las opciones 2 y 3.")
+            st.markdown("**Qué avisos quieres** (solo llegan los que marques)")
             ev = st.pills("Avisarme de", watcher.EVENTOS, selection_mode="multi", default=cfg["eventos"])
-            comps = st.multiselect("Competiciones", list(E.COMPS), [c for c in cfg["competiciones"] if c in E.COMPS], format_func=E.COMPS.get)
-            eq = st.text_input("Solo estos equipos (separados por comas; vacío = todos)", cfg.get("equipos", ""))
-            st.markdown("**Umbrales de estadísticas en vivo** (0 = desactivado): aviso cuando el total del partido llega al valor")
+            st.markdown("**Umbrales de estadísticas** (0 = desactivado): un aviso cuando el total del partido llega a ese número, "
+                        "p. ej. Córners totales 9")
             cols = st.columns(3)
             um = {}
             for j, name in enumerate(watcher.UMBRALES):
                 um[name] = cols[j % 3].number_input(name, 0, 60, int(cfg.get("umbrales", {}).get(name, 0)), key=f"um_{name}")
             if st.form_submit_button("Guardar", type="primary"):
-                watcher.save_cfg({**cfg, "activo": activo, "eventos": ev, "competiciones": comps, "equipos": eq,
+                watcher.save_cfg({**cfg, "activo": activo, "modo": modo, "partidos": {k: cand[k] for k in elegidos},
+                                  "eventos": ev, "competiciones": comps, "equipos": eq,
                                   "umbrales": {k: v for k, v in um.items() if v}})
                 st.toast("Alertas guardadas: el vigilante las aplica en la siguiente vuelta (≤30 s)")
 

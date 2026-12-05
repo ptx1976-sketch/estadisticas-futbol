@@ -12,10 +12,12 @@ CFG = DIR / "alertas.json"
 STATE = DIR / "alertas_estado.json"
 LOCAL = not DIR.as_posix().startswith("/mount/")  # en Streamlit Cloud el código vive en /mount/src
 
-EVENTOS = ["Gol", "Tarjeta roja", "Tarjeta amarilla", "Penalti fallado", "Comienza el partido", "Descanso", "Final"]
+EVENTOS = ["Gol", "Tarjeta roja", "Tarjeta amarilla", "Córner", "Penalti fallado", "Comienza el partido", "Descanso", "Final"]
+MODOS = ["Solo los partidos que elija", "Solo estos equipos", "Todos los partidos de las competiciones elegidas"]
 UMBRALES = {"Goles totales": None, "Córners totales": "wonCorners", "Tiros totales": "totalShots",
             "Tiros a puerta totales": "shotsOnTarget", "Faltas totales": "foulsCommitted", "Tarjetas totales": None}
-DEFAULT = {"activo": True, "topic": "", "eventos": ["Gol", "Tarjeta roja", "Final"],
+DEFAULT = {"activo": True, "topic": "", "eventos": ["Gol", "Tarjeta roja", "Final"], "modo": MODOS[0],
+           "partidos": {},  # id ESPN -> {"slug", "label"}
            "competiciones": ["esp.1", "eng.1", "uefa.champions"], "equipos": "", "umbrales": {}}
 
 
@@ -61,12 +63,22 @@ def check(cfg, seen, first):
     """Devuelve las notificaciones nuevas [(título, mensaje, etiqueta)] y actualiza `seen`."""
     out = []
     want = set(cfg["eventos"])
+    modo = cfg.get("modo", MODOS[0])
+    picked = cfg.get("partidos", {})
     teams = [t.strip().lower() for t in cfg.get("equipos", "").split(",") if t.strip()]
-    for slug, e in live_board(cfg["competiciones"], ttl=15):
+    if modo == MODOS[0]:
+        slugs = sorted({p["slug"] for p in picked.values()})
+    else:
+        slugs = cfg["competiciones"]
+    if not slugs or (modo == MODOS[1] and not teams):
+        return out  # nada elegido: no avisar de nada
+    for slug, e in live_board(slugs, ttl=15):
         c = e["competitions"][0]
         side = {x["homeAway"]: x for x in c["competitors"]}
         h, a = side["home"]["team"]["displayName"], side["away"]["team"]["displayName"]
-        if teams and not any(t in h.lower() or t in a.lower() for t in teams):
+        if modo == MODOS[0] and e["id"] not in picked:
+            continue
+        if modo == MODOS[1] and not any(t in h.lower() or t in a.lower() for t in teams):
             continue
         score = f'{h} {side["home"].get("score", 0)}-{side["away"].get("score", 0)} {a}'
         comp = COMPS.get(slug, slug)
@@ -100,6 +112,11 @@ def check(cfg, seen, first):
         if st["state"] == "post":
             fire(f'{e["id"]}|fin', f"Final: {score}", comp, "checkered_flag", "Final")
         if st["state"] == "in":
+            for x in c["competitors"]:  # cada córner nuevo (ESPN solo da el recuento por equipo)
+                n = int(float(next((s["displayValue"] for s in x.get("statistics", []) if s["name"] == "wonCorners"), 0) or 0))
+                for k in range(1, n + 1):
+                    fire(f'{e["id"]}|corner|{x["homeAway"]}|{k}', f'CÓRNER · {x["team"]["displayName"]} ({k}º)',
+                         f"{score} ({comp})", "triangular_flag_on_post", "Córner")
             tot = totals(c)
             for name, lim in cfg.get("umbrales", {}).items():
                 if lim and tot.get(name, 0) >= lim:
