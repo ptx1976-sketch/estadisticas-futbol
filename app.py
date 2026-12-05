@@ -20,16 +20,28 @@ ORDER = ["Goles", "Tiros", "Tiros a puerta", "Córners", "Faltas", "Amarillas", 
 
 
 # ---------- carga de datos (cacheada) ----------
-@st.cache_data(ttl=1800, show_spinner="Cargando partidos de todas las competiciones…")
-def all_matches():
-    return E.all_seasons()
+@st.cache_data(ttl=1800, show_spinner="Cargando partidos de la competición…")
+def season(slug):
+    return E.season(slug)
+
+
+def matches(slugs):
+    with ThreadPoolExecutor(4) as ex:
+        dfs = [d for d in ex.map(season, slugs) if not d.empty]
+    return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+
+
+def comps_for(slug):
+    """Liga + copas del mismo país + competiciones UEFA (no hace falta descargar las 23)."""
+    pre = slug.split(".")[0]
+    return [s for s in E.COMPS if s.split(".")[0] == pre or s.startswith("uefa.")]
 
 
 @st.cache_resource(ttl=3 * 3600, show_spinner="Descargando estadísticas…")
 def load():
     with ThreadPoolExecutor(5) as ex:
         res = dict(zip(data.LEAGUES, ex.map(data.results, data.LEAGUES)))
-    allm = all_matches()
+    allm = matches(list(data.ESPN_ONLY))
     for slug in data.ESPN_ONLY:
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
@@ -61,14 +73,13 @@ def all_picks():
 
 
 @st.cache_data(ttl=1800, show_spinner="Descargando estadísticas por partido (la 1ª vez tarda unos segundos)…")
-def tlog(team_id):
-    return E.team_log(all_matches(), team_id)
+def tlog(team_id, slug):
+    return E.team_log(matches(comps_for(slug)), team_id)
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Descargando plantillas…")
 def league_players(slug):
-    m = all_matches()
-    m = m[m.slug == slug]
+    m = season(slug)
     teams = dict(zip(m.home_id, m.HomeTeam)) | dict(zip(m.away_id, m.AwayTeam))
     out = []
     for tid, name in teams.items():
@@ -91,8 +102,8 @@ PROB_COL = {"Prob": st.column_config.ProgressColumn("Prob %", min_value=0, max_v
 
 
 # ---------- bloques reutilizables ----------
-def render_team(team_id, name, key):
-    log, pl = tlog(team_id)
+def render_team(team_id, name, key, slug):
+    log, pl = tlog(team_id, slug)
     if log.empty:
         st.info(f"Sin partidos jugados de {name} esta temporada en las competiciones cubiertas.")
         return
@@ -216,7 +227,7 @@ if tabs[1].open:
         for tab, side, name in ((s2, "home", home), (s3, "away", away)):
             with tab:
                 if side in teams:
-                    render_team(teams[side]["id"], name, f"m_{side}")
+                    render_team(teams[side]["id"], name, f"m_{side}", slug)
                 else:
                     st.info("No se encontró el equipo en ESPN.")
         with s4:
@@ -254,13 +265,12 @@ if tabs[1].open:
 # ===== Equipos =====
 if tabs[2].open:
     with tabs[2]:
-        allm = all_matches()
         lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values()], format_func=E.COMPS.get, key="eq_liga")
-        m = allm[allm.slug == lg]
+        m = season(lg)
         teams = dict(zip(m.HomeTeam, m.home_id)) | dict(zip(m.AwayTeam, m.away_id))
         name = st.selectbox("Equipo", sorted(teams), key="eq_team")
         st.header(name)
-        render_team(teams[name], name, "eq")
+        render_team(teams[name], name, "eq", lg)
 
 # ===== Jugadores =====
 if tabs[3].open:
