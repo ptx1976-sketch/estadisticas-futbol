@@ -1,6 +1,7 @@
 """App de estadísticas y apuestas de fútbol. Ejecuta: streamlit run app.py (o iniciar.bat)"""
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import streamlit as st
@@ -26,7 +27,8 @@ def all_matches():
 
 @st.cache_resource(ttl=3 * 3600, show_spinner="Descargando estadísticas…")
 def load():
-    res = {d: data.results(d) for d in data.LEAGUES}
+    with ThreadPoolExecutor(5) as ex:
+        res = dict(zip(data.LEAGUES, ex.map(data.results, data.LEAGUES)))
     allm = all_matches()
     for slug in data.ESPN_ONLY:
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)

@@ -1,5 +1,6 @@
 """Descarga y caché de datos gratuitos: football-data.co.uk (resultados, stats, xG, cuotas) y ESPN (plantillas, lesiones, alineaciones)."""
 import hashlib, io, json, time, unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -28,20 +29,31 @@ FD = "https://www.football-data.co.uk"
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
 
+SEED = Path(__file__).parent / "seed"  # temporadas cerradas incluidas en el repo: no cambian
+
+
 def fetch(url, ttl):
     """GET con caché en disco; si la red falla, devuelve la copia vieja."""
-    f = CACHE / hashlib.md5(url.encode()).hexdigest()
+    name = hashlib.md5(url.encode()).hexdigest()
+    if (SEED / name).exists():
+        return (SEED / name).read_bytes()
+    f = CACHE / name
     if f.exists() and time.time() - f.stat().st_mtime < ttl:
         return f.read_bytes()
+    t = time.time()
     try:
-        r = requests.get(url, timeout=20, headers={"User-Agent": "stats-app/1.0"})
+        r = requests.get(url, timeout=12, headers={"User-Agent": "stats-app/1.0"})
         r.raise_for_status()
         f.write_bytes(r.content)
         return r.content
-    except requests.RequestException:
+    except requests.RequestException as e:
+        print(f"[fetch] ERROR {url}: {e}", flush=True)
         if f.exists():
             return f.read_bytes()
         raise
+    finally:
+        if time.time() - t > 3:  # aparece en los registros de Streamlit Cloud
+            print(f"[fetch] lento {time.time() - t:.1f}s {url}", flush=True)
 
 
 def _csv(url, ttl):
@@ -53,14 +65,13 @@ def _csv(url, ttl):
 
 def results(div):
     """Partidos jugados de las últimas temporadas de una liga."""
-    parts = []
-    for s in SEASONS:
-        ttl = 6 * 3600 if s == SEASONS[-1] else 30 * 86400
+    def one(s):
         try:
-            d = _csv(f"{FD}/mmz4281/{s}/{div}.csv", ttl)
+            return _csv(f"{FD}/mmz4281/{s}/{div}.csv", 6 * 3600 if s == SEASONS[-1] else 30 * 86400).assign(Season=s)
         except Exception:
-            continue
-        parts.append(d.assign(Season=s))
+            return None
+    with ThreadPoolExecutor(3) as ex:
+        parts = [d for d in ex.map(one, SEASONS) if d is not None]
     df = pd.concat(parts, ignore_index=True)
     return df.dropna(subset=["FTHG", "FTAG"]).sort_values("Date").reset_index(drop=True)
 
