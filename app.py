@@ -24,8 +24,11 @@ from model import LeagueModel, form, goal_lines, line_probs
 
 st.set_page_config(page_title="Apuestas fútbol: estadísticas", page_icon="⚽", layout="wide")
 
-LNAME = {**{d: v[0] for d, v in data.LEAGUES.items()}, **data.ESPN_ONLY}
-SLUG = {**{d: v[1] for d, v in data.LEAGUES.items()}, **{s: s for s in data.ESPN_ONLY}}
+# UEFA: cada competición con su propio modelo (sus partidos de la temporada), como las ligas sin cuotas
+UEFA = {s: n for s, n in E.COMPS.items() if s.startswith("uefa.")}
+SOLO_ESPN = {**data.ESPN_ONLY, **UEFA}
+LNAME = {**{d: v[0] for d, v in data.LEAGUES.items()}, **SOLO_ESPN}
+SLUG = {**{d: v[1] for d, v in data.LEAGUES.items()}, **{s: s for s in SOLO_ESPN}}
 ORDER = ["Goles", "Tiros", "Tiros a puerta", "Córners", "Faltas", "Amarillas", "Rojas", "Fueras de juego",
          "Paradas", "Posesión %", "Tiros bloqueados", "Entradas", "Intercepciones", "Pases"]
 
@@ -52,8 +55,8 @@ def comps_for(slug):
 def load():
     with ThreadPoolExecutor(5) as ex:
         res = dict(zip(data.LEAGUES, ex.map(data.results, data.LEAGUES)))
-    allm = matches(list(SLUG.values()))  # las 12 ligas en ESPN: calendario completo
-    for slug in data.ESPN_ONLY:
+    allm = matches(list(SLUG.values()))  # las 12 ligas + UEFA en ESPN: calendario completo
+    for slug in SOLO_ESPN:
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
     odds = data.fixtures()  # cuotas (solo la jornada en curso de las ligas que publica football-data)
@@ -212,7 +215,9 @@ cmin = st.sidebar.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01,
                          help="Evita picks del tipo 'más de 0.5 goles' a cuota 1.05 que no compensan.")
 st.sidebar.caption("Fuentes: football-data.co.uk (resultados, xG, cuotas) · ESPN (copas, UEFA, jugadores, fueras de juego, paradas, en vivo).")
 
-tabs = st.tabs(["⚽ Partidos", "🎯 Mejores apuestas", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas", "🔴 En vivo", "🔔 Alertas"],
+# «Alertas» solo en el PC (vigilante + ntfy); en el móvil los avisos se eligen con el botón 🔔 del APK
+tabs = st.tabs(["⚽ Partidos", "🎯 Mejores apuestas", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas", "🔴 En vivo"]
+               + (["🔔 Alertas"] if watcher.LOCAL else []),
                key="main_tabs", on_change="rerun")
 
 # ===== Mejores apuestas =====
@@ -225,7 +230,7 @@ if tabs[1].open:
         f = f.sort_values(["ko", "Prob"], ascending=[True, False]) if orden != "Más probables primero"             else f.sort_values("Prob", ascending=False)
         st.subheader(f"Apuestas más probables ({len(f)})")
         st.caption("Goles anclados a las cuotas del mercado cuando las hay; córners/tarjetas por estadísticas. "
-                   "Austria, Noruega y Suecia: solo estadísticas (sin cuotas). 'Mejor cuota' incluye Betfair y casas no españolas.")
+                   "Austria, Noruega, Suecia y competiciones UEFA: solo estadísticas (sin cuotas). 'Mejor cuota' incluye Betfair y casas no españolas.")
         st.dataframe(f.drop(columns=["idx", "ko"]).assign(Prob=lambda d: (d["Prob"] * 100).round(1)), hide_index=True, column_config=PROB_COL)
         st.subheader("Combinada sugerida")
         n = st.select_slider("Número de selecciones (de partidos distintos)", [2, 3, 4, 5], 3)
@@ -429,7 +434,7 @@ if tabs[0].open:
 # ===== Equipos =====
 if tabs[2].open:
     with tabs[2]:
-        lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values()], format_func=E.COMPS.get, key="eq_liga")
+        lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values() and s not in UEFA], format_func=E.COMPS.get, key="eq_liga")
         m = season(lg)
         teams = dict(zip(m.HomeTeam, m.home_id)) | dict(zip(m.AwayTeam, m.away_id))
         name = st.selectbox("Equipo", sorted(teams), key="eq_team")
@@ -439,7 +444,7 @@ if tabs[2].open:
 # ===== Jugadores =====
 if tabs[3].open:
     with tabs[3]:
-        lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values()], format_func=E.COMPS.get, key="jug_liga")
+        lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values() and s not in UEFA], format_func=E.COMPS.get, key="jug_liga")
         P = league_players(lg)
         if P.empty:
             st.info("Sin datos de jugadores.")
@@ -537,18 +542,13 @@ def live(slugs):
 
 if tabs[5].open:
     with tabs[5]:
-        default = [s for s in E.COMPS if s in SLUG.values()] + ["uefa.champions", "uefa.europa", "uefa.europa.conf"]
+        default = [s for s in E.COMPS if s in SLUG.values()]  # ya incluye UEFA
         chosen = st.multiselect("Competiciones", list(E.COMPS), default, format_func=E.COMPS.get, key="live_comps")
         live(chosen)
 
 # ===== Alertas =====
-if tabs[6].open:
+if watcher.LOCAL and tabs[6].open:
     with tabs[6]:
-        if not watcher.LOCAL:
-            st.info("Las alertas push las envía el vigilante del PC (iniciar.bat): se configuran desde la app del ordenador "
-                    "(http://localhost:8501). Para recibirlas, suscríbete en la app ntfy al tema que aparece allí.",
-                    title="Alertas")
-            st.stop()
         cfg = watcher.load_cfg()
         state = json.loads(watcher.STATE.read_text("utf-8")) if watcher.STATE.exists() else {}
         ago = time.time() - state.get("ultima_vuelta", 0)
