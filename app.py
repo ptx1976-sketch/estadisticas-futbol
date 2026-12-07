@@ -118,6 +118,41 @@ def pct(x):
     return f"{x * 100:.0f}%"
 
 
+def logo(team_id):
+    return f"https://a.espncdn.com/i/teamlogos/soccer/500/{team_id}.png"
+
+
+# barras enfrentadas local|visitante (no hay widget nativo para esto; el usuario pidió el aspecto de Sofascore)
+_CSS = """<style>
+.cmp{display:grid;grid-template-columns:3.2rem 1fr 3.2rem;align-items:center;font-size:.9rem;margin:.35rem 0 .1rem}
+.cmp b{text-align:center}.cmp span{text-align:center;opacity:.75;font-size:.8rem}
+.bars{display:grid;grid-template-columns:1fr 1fr;gap:4px;height:6px}
+.bars div{background:#2A3140;border-radius:3px;display:flex;overflow:hidden}.bars .h{justify-content:flex-end}
+.bars .h i{background:#3D6BFF}.bars .a i{background:#2EC4A6}
+.win{display:flex;height:28px;border-radius:6px;overflow:hidden;font-size:.8rem;font-weight:600;color:#fff}
+.win div{display:flex;align-items:center;justify-content:center;min-width:2.6rem}
+</style>"""
+
+
+def cmp_bars(rows):
+    """rows: (etiqueta, local, visitante, formato). NaN se muestra como «–»."""
+    out = []
+    for lab, h, a, fmt in rows:
+        h0, a0 = (0 if pd.isna(v) else v for v in (h, a))
+        top = max(h0, a0) or 1
+        txt = lambda v: "–" if pd.isna(v) else format(v, fmt)
+        out.append(f'<div class="cmp"><b>{txt(h)}</b><span>{lab}</span><b>{txt(a)}</b></div>'
+                   f'<div class="bars"><div class="h"><i style="width:{h0 / top * 100:.0f}%"></i></div>'
+                   f'<div class="a"><i style="width:{a0 / top * 100:.0f}%"></i></div></div>')
+    st.html(_CSS + "".join(out))
+
+
+def win_bar(p1, px, p2):
+    st.html(_CSS + '<div class="win">' + "".join(
+        f'<div style="width:{v * 100:.1f}%;background:{c}">{lab} {v * 100:.0f}%</div>'
+        for lab, v, c in (("1", p1, "#3D6BFF"), ("X", px, "#5B6475"), ("2", p2, "#2EC4A6"))) + "</div>")
+
+
 PROB_COL = {"Prob": st.column_config.ProgressColumn("Prob %", min_value=0, max_value=100, format="%.1f%%"),
             "Cuota": st.column_config.NumberColumn("Mejor cuota", format="%.2f"),
             "Cuota justa": st.column_config.NumberColumn(format="%.2f")}
@@ -177,12 +212,12 @@ cmin = st.sidebar.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01,
                          help="Evita picks del tipo 'más de 0.5 goles' a cuota 1.05 que no compensan.")
 st.sidebar.caption("Fuentes: football-data.co.uk (resultados, xG, cuotas) · ESPN (copas, UEFA, jugadores, fueras de juego, paradas, en vivo).")
 
-tabs = st.tabs(["🎯 Mejores apuestas", "📊 Partido", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas", "🔴 En vivo", "🔔 Alertas"],
+tabs = st.tabs(["⚽ Partidos", "🎯 Mejores apuestas", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas", "🔴 En vivo", "🔔 Alertas"],
                key="main_tabs", on_change="rerun")
 
 # ===== Mejores apuestas =====
-if tabs[0].open:
-    with tabs[0]:
+if tabs[1].open:
+    with tabs[1]:
         f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos) & (picks["Prob"] >= pmin)
                   & (picks["Cuota justa"] >= cmin)]
         orden = st.segmented_control("Ordenar por", ["Próximos partidos primero", "Más probables primero"],
@@ -206,24 +241,46 @@ if tabs[0].open:
         else:
             st.info("No hay suficientes partidos distintos con estos filtros.")
 
-# ===== Partido =====
-if tabs[1].open:
-    with tabs[1]:
+# ===== Partidos: lista por día y competición → ficha del partido (manejo tipo Sofascore) =====
+def abrir(mid):
+    st.session_state["partido"] = mid
+
+
+if tabs[0].open:
+    with tabs[0]:
         if fx.empty:
             st.info("No hay partidos próximos.")
             st.stop()
-        dname = lambda d: f'{["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][d.weekday()]} {d:%d/%m}'
-        dias = ["Todos"] + [dname(pd.Timestamp(d)) for d in sorted(fx["Date"].unique())]
-        f1, f2 = st.columns(2)
-        dia = f1.selectbox("Día", dias, key="p_dia")
-        liga = f2.selectbox("Liga", ["Todas"] + sorted({LNAME[d] for d in fx["Div"]}), key="p_liga")
-        sub = fx[((fx["Date"].map(dname) == dia) | (dia == "Todos")) & ((fx["Div"].map(LNAME) == liga) | (liga == "Todas"))]
-        if sub.empty:
-            st.info("No hay partidos con ese filtro.")
+        mid = st.session_state.get("partido")
+        if mid not in set(fx["id"]):  # sin selección, o el partido ya salió de la lista
+            hoy_ = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None).normalize()
+            dname = lambda d: ("Hoy" if d == hoy_ else "Mañana" if d == hoy_ + pd.Timedelta(days=1) else
+                               f'{["lun", "mar", "mié", "jue", "vie", "sáb", "dom"][d.weekday()]} {d:%d/%m}')
+            dias = [dname(pd.Timestamp(d)) for d in sorted(fx["Date"].unique())]
+            dia = st.pills("Día", dias, default=dias[0], required=True, key="p_dia", label_visibility="collapsed")
+            sub = fx[(fx["Date"].map(dname) == dia) & fx["Div"].map(LNAME).isin(ligas)]
+            if sub.empty:
+                st.info("No hay partidos ese día en las ligas elegidas (filtro «Ligas» del menú lateral).")
+            for div, g in sub.groupby("Div", sort=False):
+                with st.container(border=True, gap="xsmall"):
+                    st.markdown(f"**{LNAME[div]}**")
+                    for i, r in g.iterrows():
+                        mk_ = {m["Mercado"]: m["Prob"] for m in preds[i]["markets"]}
+                        # fila de dos líneas (local arriba, visitante abajo) para que los nombres quepan en el móvil
+                        with st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False):
+                            st.caption(r["Time"], width=42)
+                            with st.container(gap=None):
+                                for tid, name, pk in ((r["home_id"], r["HomeTeam"], "1 (gana local)"),
+                                                      (r["away_id"], r["AwayTeam"], "2 (gana visitante)")):
+                                    with st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False):
+                                        st.image(logo(tid), width=20, alt="")
+                                        st.markdown(name, width="stretch")
+                                        st.caption(f"{mk_[pk] * 100:.0f}%", width="content")  # prob. de que gane
+                            st.button("", icon=":material/chevron_right:", key=f'm_{r["id"]}', type="tertiary",
+                                      help=f'Abrir {r["HomeTeam"]} – {r["AwayTeam"]}', on_click=abrir, args=(r["id"],))
             st.stop()
-        labels = {i: f'{r["Date"]:%d/%m} {r["Time"]} · {LNAME[r["Div"]]} · {r["HomeTeam"]} - {r["AwayTeam"]}' for i, r in sub.iterrows()}
-        sel = st.selectbox(f"Partido ({len(labels)})", list(labels.values()), key="p_sel")
-        i = next(k for k, v in labels.items() if v == sel)
+        st.button("Partidos", icon=":material/arrow_back:", type="tertiary", key="volver", on_click=abrir, args=(None,))
+        i = fx.index[fx["id"] == mid][0]
         r, p = fx.loc[i], preds[i]
         div, home, away = r["Div"], r["HomeTeam"], r["AwayTeam"]
         slug, df = SLUG[div], res[div]
@@ -237,15 +294,22 @@ if tabs[1].open:
             st.warning(f"ESPN no responde ahora mismo: {e}")
         teams = {x["homeAway"]: x["team"] for x in ev["competitions"][0]["competitors"]} if ev else {}
 
-        st.header(f"{home} vs {away}")
-        c = st.columns(6)
-        c[0].metric(f"Gana {home}", pct(mk["1 (gana local)"]))
-        c[1].metric("Empate", pct(mk["X (empate)"]))
-        c[2].metric(f"Gana {away}", pct(mk["2 (gana visitante)"]))
-        c[3].metric("Goles esperados", f'{p["xG local"]:.2f} - {p["xG visitante"]:.2f}',
-                    help=f'Fuente: {p["fuente goles"]}. Solo estadísticas: {p["modelo xG"][0]:.2f} - {p["modelo xG"][1]:.2f}')
-        c[4].metric("Córners esperados", f'{p.get("córners local", 0):.1f} - {p.get("córners visitante", 0):.1f}')
-        c[5].metric("Amarillas esperadas", f'{p.get("tarjetas local", 0):.1f} - {p.get("tarjetas visitante", 0):.1f}')
+        with st.container(border=True):
+            with st.container(horizontal=True, vertical_alignment="center", wrap=False, gap="small"):
+                c = [st.container(horizontal_alignment="center", gap="xsmall", width="stretch") for _ in range(3)]
+            for col, tid, name in ((c[0], r["home_id"], home), (c[2], r["away_id"], away)):
+                with col:
+                    st.image(logo(tid), width=56, alt=f"Escudo de {name}")
+                    st.markdown(f"**{name}**", text_alignment="center")
+            with c[1]:
+                st.markdown(f'### {r["Time"]}', text_alignment="center")
+                st.caption(f'{r["Date"]:%d/%m} · {LNAME[div]}', text_alignment="center")
+            st.caption("¿Quién gana?")
+            win_bar(mk["1 (gana local)"], mk["X (empate)"], mk["2 (gana visitante)"])
+            cmp_bars([("Goles esperados", p["xG local"], p["xG visitante"], ".2f"),
+                      ("Córners esperados", p.get("córners local", np.nan), p.get("córners visitante", np.nan), ".1f"),
+                      ("Amarillas esperadas", p.get("tarjetas local", np.nan), p.get("tarjetas visitante", np.nan), ".1f")])
+            st.caption(f'Goles: {p["fuente goles"]}. Solo estadísticas: {p["modelo xG"][0]:.2f} - {p["modelo xG"][1]:.2f}')
 
         s1, s6, s2, s3, s4, s5 = st.tabs(["Mercados", "Contexto y estilo", f"🏠 {home}", f"✈️ {away}", "Alineaciones y bajas", "Cara a cara"])
         with s6:
@@ -466,7 +530,8 @@ def live(slugs):
                     evlist.append(f'{d.get("clock", {}).get("displayValue", "")} {icon} {who} ({names.get(d.get("team", {}).get("id"), "")})')
                 stats.update(cards)
                 a, b = st.columns([1, 1])
-                a.dataframe(pd.DataFrame(stats, index=["Local", "Visitante"]).T, height=290)
+                with a:
+                    cmp_bars([(k, h, v, ".0f") for k, (h, v) in stats.items()])
                 b.markdown("\n".join(f"- {x}" for x in evlist) or "_Sin incidencias_")
 
 

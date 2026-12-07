@@ -1,0 +1,12 @@
+[theme]
+base = "dark"
+primaryColor = "#3D6BFF"
+linkColor = "#7FA0FF"
+backgroundColor = "#0F1218"
+secondaryBackgroundColor = "#1A1F2B"
+textColor = "#E6E9EF"
+borderColor = "#2A3140"
+baseRadius = "medium"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+paddingTop = "1rem"
+dataframeHeaderBackgroundColor = "#1A1F2B"
