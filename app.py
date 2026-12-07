@@ -314,23 +314,23 @@ if tabs[0].open:
         s1, s6, s2, s3, s4, s5 = st.tabs(["Mercados", "Contexto y estilo", f"🏠 {home}", f"✈️ {away}", "Alineaciones y bajas", "Cara a cara"])
         with s6:
             st.markdown("**Clasificación, forma y rendimiento contra rivales de nivel parecido** (liga, temporada actual)")
-            st.dataframe(features.context(df, home, away))
+            st.table(features.context(df, home, away))  # st.table se ajusta al ancho del móvil (el dataframe cortaba columnas)
             st.caption("«Nivel del rival hoy»: en qué tercio de la tabla está el rival. Debajo, cómo le ha ido a cada equipo "
                        "jugando en su condición de hoy (casa/fuera) contra rivales de ese tercio.")
             if teams:
                 st.markdown("**Forma de jugar** (medias por partido, todas las competiciones de la temporada)")
-                cols = st.columns(2)
-                for col, side in zip(cols, ("home", "away")):
+                profs = {}
+                for side in ("home", "away"):
                     lg_, _ = tlog(teams[side]["id"], slug)
-                    with col:
-                        st.markdown(f"**{teams[side]['displayName']}**")
-                        if lg_.empty:
-                            st.caption("Sin datos.")
-                            continue
-                        prof, tags = E.style(lg_)
-                        if tags:
-                            st.info(" · ".join(tags))
-                        st.dataframe(prof.rename("Valor"))
+                    nm = teams[side]["displayName"]
+                    if lg_.empty:
+                        st.caption(f"{nm}: sin datos.")
+                        continue
+                    profs[nm], tags = E.style(lg_)
+                    if tags:
+                        st.info(" · ".join(tags), title=nm)
+                if profs:
+                    st.table(pd.concat(profs, axis=1))
                 st.caption("Etiquetas orientativas por umbrales fijos. Las transiciones se aproximan con poca posesión + muchos goles: "
                            "no hay datos públicos gratuitos de contraataques.")
             st.warning("Estos factores se muestran pero no cambian la probabilidad: en el backtest (7.000 partidos) no mejoraron "
