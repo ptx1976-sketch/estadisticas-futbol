@@ -45,9 +45,25 @@ def matches(slugs):
     return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
 
 
-def comps_for(slug):
+@st.cache_data(ttl=6 * 3600)
+def liga_de(team_id):
+    """Liga cubierta en la que juega un equipo (None si no está en ninguna de las 12)."""
+    for s in SLUG.values():
+        if s not in UEFA:
+            m = season(s)
+            if team_id in set(m.home_id) | set(m.away_id):
+                return s
+    return None
+
+
+def liga_eq(team_id, slug):
+    """En partidos UEFA, la liga del equipo (si está cubierta); si no, el propio slug."""
+    return (liga_de(team_id) or slug) if slug in UEFA else slug
+
+
+def comps_for(slug, team_id=None):
     """Liga + copas del mismo país + competiciones UEFA (no hace falta descargar las 23)."""
-    pre = slug.split(".")[0]
+    pre = liga_eq(team_id, slug).split(".")[0] if team_id else slug.split(".")[0]
     return [s for s in E.COMPS if s.split(".")[0] == pre or s.startswith("uefa.")]
 
 
@@ -99,7 +115,7 @@ def all_picks():
 
 @st.cache_data(ttl=1800, show_spinner="Descargando estadísticas por partido (la 1ª vez tarda unos segundos)…")
 def tlog(team_id, slug):
-    return E.team_log(matches(comps_for(slug)), team_id)
+    return E.team_log(matches(comps_for(slug, team_id)), team_id)
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Descargando plantillas…")
@@ -171,32 +187,40 @@ def render_team(team_id, name, key, slug):
     sel = st.pills("Competiciones", comps, selection_mode="multi", default=comps, key=f"{key}_comps")
     L = log[log["Competición"].isin(sel or comps)]
     P = pl[pl["Competición"].isin(sel or comps)] if not pl.empty else pl
+    if slug in UEFA and not liga_de(team_id):
+        st.caption("Su liga no está entre las cubiertas: solo partidos europeos.")
     st.caption(f"{len(L)} partidos · forma (últ. 5): `{''.join(L['Resultado'].tail(5))}`")
-    t1, t2, t3, t4 = st.tabs(["Totales y medias", "Por competición", "Partidos", "Jugadores"])
-    with t1:
-        s = E.team_summary(L)
-        idx = [i for o in ORDER for i in (o, f"{o} (rival)") if i in s.index]
-        st.dataframe(s.loc[idx], height=min(38 * len(idx) + 70, 1000))
-        st.caption("«(rival)» = lo que hace el contrario contra este equipo: goles encajados, tiros recibidos, etc.")
-    with t2:
-        cols = [c for c in ["Goles", "Goles (rival)", "Tiros", "Tiros a puerta", "Córners", "Córners (rival)", "Faltas",
-                            "Amarillas", "Rojas", "Fueras de juego", "Paradas", "Posesión %"] if c in L]
-        g = L.groupby(["Competición", "Condición"])
-        tab = g[cols].mean().round(2)
-        tab.insert(0, "PJ", g.size())
-        tab.insert(1, "V-E-D", g["Resultado"].agg(lambda r: f'{(r == "V").sum()}-{(r == "E").sum()}-{(r == "D").sum()}'))
-        st.dataframe(tab)
-        st.caption("Medias por partido según competición y si juega en casa o fuera.")
-    with t3:
-        st.dataframe(L.sort_values("Fecha", ascending=False), hide_index=True)
-    with t4:
-        if P.empty:
-            st.info("Sin datos de jugadores.")
-        else:
-            cond = st.segmented_control("Condición", ["General", "Casa", "Fuera"], default="General", key=f"{key}_cond")
-            if cond in ("Casa", "Fuera"):
-                P = P[P["Condición"] == cond]
-            st.dataframe(E.player_summary(P), hide_index=True, height=460)
+    t1, t2, t3, t4 = (st.expander(lab, expanded=k == "x1", key=f"{key}_{k}", on_change="rerun", icon=ic) for lab, k, ic in (
+        ("Totales y medias", "x1", ":material/functions:"), ("Por competición", "x2", ":material/emoji_events:"),
+        ("Partidos", "x3", ":material/calendar_month:"), ("Jugadores", "x4", ":material/groups:")))
+    if t1.open:
+        with t1:
+            s = E.team_summary(L)
+            idx = [i for o in ORDER for i in (o, f"{o} (rival)") if i in s.index]
+            st.dataframe(s.loc[idx], height=min(38 * len(idx) + 70, 1000))
+            st.caption("«(rival)» = lo que hace el contrario contra este equipo: goles encajados, tiros recibidos, etc.")
+    if t2.open:
+        with t2:
+            cols = [c for c in ["Goles", "Goles (rival)", "Tiros", "Tiros a puerta", "Córners", "Córners (rival)", "Faltas",
+                                "Amarillas", "Rojas", "Fueras de juego", "Paradas", "Posesión %"] if c in L]
+            g = L.groupby(["Competición", "Condición"])
+            tab = g[cols].mean().round(2)
+            tab.insert(0, "PJ", g.size())
+            tab.insert(1, "V-E-D", g["Resultado"].agg(lambda r: f'{(r == "V").sum()}-{(r == "E").sum()}-{(r == "D").sum()}'))
+            st.dataframe(tab)
+            st.caption("Medias por partido según competición y si juega en casa o fuera.")
+    if t3.open:
+        with t3:
+            st.dataframe(L.sort_values("Fecha", ascending=False), hide_index=True)
+    if t4.open:
+        with t4:
+            if P.empty:
+                st.info("Sin datos de jugadores.")
+            else:
+                cond = st.segmented_control("Condición", ["General", "Casa", "Fuera"], default="General", key=f"{key}_cond")
+                if cond in ("Casa", "Fuera"):
+                    P = P[P["Condición"] == cond]
+                st.dataframe(E.player_summary(P), hide_index=True, height=460)
 
 
 # ---------- página ----------
@@ -216,13 +240,60 @@ cmin = st.sidebar.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01,
 st.sidebar.caption("Fuentes: football-data.co.uk (resultados, xG, cuotas) · ESPN (copas, UEFA, jugadores, fueras de juego, paradas, en vivo).")
 
 # «Alertas» solo en el PC (vigilante + ntfy); en el móvil los avisos se eligen con el botón 🔔 del APK
-tabs = st.tabs(["⚽ Partidos", "🎯 Mejores apuestas", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas", "🔴 En vivo"]
+tabs = st.tabs(["⚽ Partidos", "🔴 En directo", "🎯 Mejores apuestas", "👥 Equipos", "🧍 Jugadores", "🏆 Ligas"]
                + (["🔔 Alertas"] if watcher.LOCAL else []),
                key="main_tabs", on_change="rerun")
+T_PART, T_LIVE, T_AP, T_EQ, T_JUG, T_LIG = tabs[:6]
+T_AL = tabs[6] if watcher.LOCAL else None
 
 # ===== Mejores apuestas =====
-if tabs[1].open:
-    with tabs[1]:
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def plantilla(slug, team_id):
+    try:
+        return data.squad(slug, team_id)
+    except Exception:  # sin plantilla no hay argumentos de bajas/goleadores, pero el resto sigue
+        return pd.DataFrame()
+
+
+def gran_valor():
+    st.warning("Selecciones con cuota más alta (probabilidad 30–62 %, cuota justa ≈1,6–3,3) que tienen al menos dos "
+               "argumentos a favor: casa/fuera, racha, goles y córners/tarjetas de sus partidos, bajas del rival y "
+               "goleadores en forma. La probabilidad es la del modelo: en el backtest estos factores no mejoraron lo que "
+               "ya dicen las cuotas, así que son razones para decidir tú, no una ventaja garantizada sobre la casa.",
+               title="Cómo leer esto")
+    ndias = st.segmented_control("Partidos de", [2, 3, 5], default=2, required=True, key="gv_dias",
+                                 format_func=lambda d: "hoy y mañana" if d == 2 else f"próximos {d} días")
+    sub = fx[(fx["Date"] < hoy + pd.Timedelta(days=ndias)) & fx["Div"].map(LNAME).isin(ligas)]
+    if sub.empty:
+        st.info("No hay partidos en esos días con el filtro «Ligas» del menú lateral.")
+        return
+    keys = {(liga_eq(t, SLUG[r["Div"]]), t) for _, r in sub.iterrows() for t in (r["home_id"], r["away_id"])}
+    with st.spinner("Revisando bajas y goleadores de cada equipo…"), ThreadPoolExecutor(8) as ex:
+        sqs = dict(zip(keys, ex.map(lambda k: plantilla(*k), keys)))
+    rows = []
+    for i, r in sub.iterrows():
+        sq = lambda t: sqs.get((liga_eq(t, SLUG[r["Div"]]), t))
+        cuotas = {m["Mercado"]: m["Cuota"] for m in preds[i]["markets"]}
+        for x in features.razones(res[r["Div"]], r["HomeTeam"], r["AwayTeam"], preds[i]["markets"], sq(r["home_id"]), sq(r["away_id"])):
+            rows.append({"Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}', "Liga": LNAME[r["Div"]],
+                         "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', "Mercado": x["Mercado"],
+                         "Prob": round(x["Prob"] * 100, 1), "Cuota justa": 1 / x["Prob"], "Cuota": cuotas.get(x["Mercado"]),
+                         "Argumentos": x["Argumentos"], "Por qué puede salir": x["Por qué puede salir"]})
+    st.subheader(f"Apuestas de gran valor ({len(rows)})")
+    if not rows:
+        st.info("Ninguna selección de cuota alta reúne dos argumentos a favor en esos días.")
+        return
+    st.dataframe(pd.DataFrame(rows).sort_values(["Argumentos", "Prob"], ascending=False), hide_index=True,
+                 column_config={**PROB_COL, "Por qué puede salir": st.column_config.TextColumn(width="large")})
+    st.caption("Más argumentos = más motivos a favor, no más probabilidad. 'Mejor cuota' solo en ligas con cuotas publicadas.")
+
+
+if T_AP.open:
+    with T_AP:
+        if st.segmented_control("Ver", ["Más probables", "Gran valor"], default="Más probables", required=True,
+                                key="ap_vista") == "Gran valor":
+            gran_valor()
+            st.stop()
         f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos) & (picks["Prob"] >= pmin)
                   & (picks["Cuota justa"] >= cmin)]
         orden = st.segmented_control("Ordenar por", ["Próximos partidos primero", "Más probables primero"],
@@ -251,8 +322,8 @@ def abrir(mid):
     st.session_state["partido"] = mid
 
 
-if tabs[0].open:
-    with tabs[0]:
+if T_PART.open:
+    with T_PART:
         if fx.empty:
             st.info("No hay partidos próximos.")
             st.stop()
@@ -316,124 +387,133 @@ if tabs[0].open:
                       ("Amarillas esperadas", p.get("tarjetas local", np.nan), p.get("tarjetas visitante", np.nan), ".1f")])
             st.caption(f'Goles: {p["fuente goles"]}. Solo estadísticas: {p["modelo xG"][0]:.2f} - {p["modelo xG"][1]:.2f}')
 
-        s1, s6, s2, s3, s4, s5 = st.tabs(["Mercados", "Contexto y estilo", f"🏠 {home}", f"✈️ {away}", "Alineaciones y bajas", "Cara a cara"])
-        with s6:
-            st.markdown("**Clasificación, forma y rendimiento contra rivales de nivel parecido** (liga, temporada actual)")
-            st.table(features.context(df, home, away))  # st.table se ajusta al ancho del móvil (el dataframe cortaba columnas)
-            st.caption("«Nivel del rival hoy»: en qué tercio de la tabla está el rival. Debajo, cómo le ha ido a cada equipo "
-                       "jugando en su condición de hoy (casa/fuera) contra rivales de ese tercio.")
-            if teams:
-                st.markdown("**Forma de jugar** (medias por partido, todas las competiciones de la temporada)")
-                profs = {}
-                for side in ("home", "away"):
-                    lg_, _ = tlog(teams[side]["id"], slug)
-                    nm = teams[side]["displayName"]
-                    if lg_.empty:
-                        st.caption(f"{nm}: sin datos.")
-                        continue
-                    profs[nm], tags = E.style(lg_)
-                    if tags:
-                        st.info(" · ".join(tags), title=nm)
-                if profs:
-                    st.table(pd.concat(profs, axis=1))
-                st.caption("Etiquetas orientativas por umbrales fijos. Las transiciones se aproximan con poca posesión + muchos goles: "
-                           "no hay datos públicos gratuitos de contraataques.")
-            st.warning("Estos factores se muestran pero no cambian la probabilidad: en el backtest (7.000 partidos) no mejoraron "
-                       "de forma fiable lo que ya dicen las cuotas (las casas ya los tienen en cuenta). Ver backtest_contexto.py.",
-                       title="Por qué no entran en el cálculo")
-        with s1:
-            a, b = st.columns([2, 1])
-            m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
-            m["Cuota justa"] = 1 / m["Prob"]
-            m["Prob"] = (m["Prob"] * 100).round(1)
-            a.dataframe(m, hide_index=True, height=460, column_config=PROB_COL)
-            mat = p["matrix"]
-            top = sorted(((mat[x, y], f"{x}-{y}") for x in range(6) for y in range(6)), reverse=True)[:8]
-            b.markdown("**Resultados más probables**")
-            b.dataframe(pd.DataFrame([(s, pct(v)) for v, s in top], columns=["Marcador", "Prob"]), hide_index=True)
-            b.markdown(f"**Forma liga (últ. 5):** {home} `{form(df, home)}` · {away} `{form(df, away)}`")
+        s1, s6, s2, s3, s4, s5 = (st.expander(lab, expanded=k == "merc", key=f"fx_{k}", on_change="rerun", icon=ic) for lab, k, ic in (
+            ("Mercados", "merc", ":material/query_stats:"), ("Contexto y estilo", "ctx", ":material/insights:"),
+            (f"Estadísticas de {home} (todas las competiciones)", "home", ":material/home:"),
+            (f"Estadísticas de {away} (todas las competiciones)", "away", ":material/flight:"),
+            ("Alineaciones y bajas", "ali", ":material/personal_injury:"), ("Cara a cara", "h2h", ":material/swap_horiz:")))
+        if s6.open:
+            with s6:
+                st.markdown("**Clasificación, forma y rendimiento contra rivales de nivel parecido** (liga, temporada actual)")
+                st.table(features.context(df, home, away))  # st.table se ajusta al ancho del móvil (el dataframe cortaba columnas)
+                st.caption("«Nivel del rival hoy»: en qué tercio de la tabla está el rival. Debajo, cómo le ha ido a cada equipo "
+                           "jugando en su condición de hoy (casa/fuera) contra rivales de ese tercio.")
+                if teams:
+                    st.markdown("**Forma de jugar** (medias por partido, todas las competiciones de la temporada)")
+                    profs = {}
+                    for side in ("home", "away"):
+                        lg_, _ = tlog(teams[side]["id"], slug)
+                        nm = teams[side]["displayName"]
+                        if lg_.empty:
+                            st.caption(f"{nm}: sin datos.")
+                            continue
+                        profs[nm], tags = E.style(lg_)
+                        if tags:
+                            st.info(" · ".join(tags), title=nm)
+                    if profs:
+                        st.table(pd.concat(profs, axis=1))
+                    st.caption("Etiquetas orientativas por umbrales fijos. Las transiciones se aproximan con poca posesión + muchos goles: "
+                               "no hay datos públicos gratuitos de contraataques.")
+                st.warning("Estos factores se muestran pero no cambian la probabilidad: en el backtest (7.000 partidos) no mejoraron "
+                           "de forma fiable lo que ya dicen las cuotas (las casas ya los tienen en cuenta). Ver backtest_contexto.py.",
+                           title="Por qué no entran en el cálculo")
+        if s1.open:
+            with s1:
+                a, b = st.columns([2, 1])
+                m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
+                m["Cuota justa"] = 1 / m["Prob"]
+                m["Prob"] = (m["Prob"] * 100).round(1)
+                a.dataframe(m, hide_index=True, height=460, column_config=PROB_COL)
+                mat = p["matrix"]
+                top = sorted(((mat[x, y], f"{x}-{y}") for x in range(6) for y in range(6)), reverse=True)[:8]
+                b.markdown("**Resultados más probables**")
+                b.dataframe(pd.DataFrame([(s, pct(v)) for v, s in top], columns=["Marcador", "Prob"]), hide_index=True)
+                b.markdown(f"**Forma liga (últ. 5):** {home} `{form(df, home)}` · {away} `{form(df, away)}`")
 
-            st.markdown("#### 🧮 Calculadora: cualquier estadística y cualquier línea")
-            mdl = models[div]
-            k1, k2, k3, k4 = st.columns(4)
-            stat = k1.selectbox("Estadística", ["Goles"] + list(mdl.stats), key="calc_stat")
-            amb = k2.selectbox("De quién", ["Total", "Local", "Visitante"], key="calc_amb")
-            if stat == "Goles":
-                lh, la = p["xG local"], p["xG visitante"]
-            else:
-                sm = mdl.stats[stat]
-                lh, la = sm.expect(home, away)
-            lam = {"Total": lh + la, "Local": lh, "Visitante": la}[amb]
-            line = k3.number_input("Línea (ej. 6.5)", 0.5, 150.5, float(np.floor(lam)) + 0.5, 1.0,
-                                   key=f"calc_line_{stat}_{amb}_{i}")
-            casa = k4.number_input("Cuota de tu casa (opcional)", 0.0, 100.0, 0.0, 0.05, key="calc_casa")
-            near = sorted({max(0.5, float(np.floor(lam)) + 0.5 + d) for d in range(-3, 4)} | {line})
-            if stat == "Goles":
-                tbl = goal_lines(p["matrix"], amb, near)
-            else:
-                tbl = line_probs(lam, {"Total": sm.r, "Local": sm.rh, "Visitante": sm.ra}[amb], near)
-            sel_ = tbl[tbl["Línea"] == line].iloc[0]
-            c1, c2, c3 = st.columns(3)
-            c1.metric(f"{stat} esperados ({amb.lower()})", f"{lam:.2f}")
-            c2.metric(f"Más de {line:g}", pct(sel_["Más de"]), f'cuota justa {1 / max(sel_["Más de"], 1e-9):.2f}',
-                      delta_color="off")
-            c3.metric(f"Menos de {line:g}", pct(sel_["Menos de"]), f'cuota justa {1 / max(sel_["Menos de"], 1e-9):.2f}',
-                      delta_color="off")
-            if casa > 1:
-                ev_mas, ev_menos = sel_["Más de"] * casa - 1, sel_["Menos de"] * casa - 1
-                st.info(f"Con cuota {casa:.2f}: apostar a **Más de {line:g}** rinde {ev_mas:+.1%} a la larga; "
-                        f"a **Menos de {line:g}** {ev_menos:+.1%}. Positivo = la casa paga más de lo justo según el modelo.")
-            st.dataframe(tbl.assign(**{"Cuota justa más": 1 / tbl["Más de"].clip(lower=1e-9),
-                                       "Cuota justa menos": 1 / tbl["Menos de"].clip(lower=1e-9),
-                                       "Más de": (tbl["Más de"] * 100).round(1), "Menos de": (tbl["Menos de"] * 100).round(1)}),
-                         hide_index=True, column_config={"Más de": st.column_config.NumberColumn("Más de %", format="%.1f%%"),
-                                                         "Menos de": st.column_config.NumberColumn("Menos de %", format="%.1f%%"),
-                                                         "Cuota justa más": st.column_config.NumberColumn(format="%.2f"),
-                                                         "Cuota justa menos": st.column_config.NumberColumn(format="%.2f")})
-            st.caption("Cuota justa = 1 ÷ probabilidad: es lo mínimo que debería pagar la casa para no perder a la larga. "
-                       "Goles: anclados a las cuotas del mercado. Resto: estadísticas de liga (local en casa, visitante fuera), "
-                       "comprobado en backtest: cuando dice 75 % sale ≈75 %.")
-        for tab, side, name in ((s2, "home", home), (s3, "away", away)):
-            with tab:
-                if side in teams:
-                    render_team(teams[side]["id"], name, f"m_{side}", slug)
+                st.markdown("#### 🧮 Calculadora: cualquier estadística y cualquier línea")
+                mdl = models[div]
+                k1, k2, k3, k4 = st.columns(4)
+                stat = k1.selectbox("Estadística", ["Goles"] + list(mdl.stats), key="calc_stat")
+                amb = k2.selectbox("De quién", ["Total", "Local", "Visitante"], key="calc_amb")
+                if stat == "Goles":
+                    lh, la = p["xG local"], p["xG visitante"]
                 else:
-                    st.info("No se encontró el equipo en ESPN.")
-        with s4:
-            if not ev:
-                st.caption("No se encontró este partido en ESPN.")
-            else:
-                lu = data.lineups(slug, ev["id"])
-                cols = st.columns(2)
-                for col, side in zip(cols, ("home", "away")):
-                    with col:
-                        t = teams[side]
-                        st.markdown(f"### {t['displayName']}")
-                        sq = data.squad(slug, t["id"])
-                        if lu and side in lu:
-                            st.success(", ".join(lu[side][1]), title=f"Alineación confirmada ({lu[side][0]})")
-                        elif not sq.empty:
-                            st.info(", ".join(data.probable_xi(sq)["Jugador"]), title="Alineación probable (titularidades, sin lesionados)")
-                        if not sq.empty:
-                            inj = sq[sq["Lesión"] != ""]
-                            if not inj.empty:
-                                st.error(", ".join(f"{x.Jugador} ({x.Lesión})" for x in inj.itertuples()), title="Bajas / dudas")
-        with s5:
-            h2h = df[((df.HomeTeam == home) & (df.AwayTeam == away)) | ((df.HomeTeam == away) & (df.AwayTeam == home))].tail(8)
-            if h2h.empty:
-                st.caption("Sin enfrentamientos en las últimas temporadas de esta liga.")
-            else:
-                st.dataframe(h2h[["Date", "HomeTeam", "FTHG", "FTAG", "AwayTeam", "HC", "AC", "HY", "AY"]]
-                             .rename(columns={"Date": "Fecha", "HomeTeam": "Local", "FTHG": "GL", "FTAG": "GV", "AwayTeam": "Visitante",
-                                              "HC": "CórnL", "AC": "CórnV", "HY": "AmL", "AY": "AmV"}), hide_index=True)
-                hw = ((h2h.HomeTeam == home) & (h2h.FTR == "H")) | ((h2h.AwayTeam == home) & (h2h.FTR == "A"))
-                aw = ((h2h.HomeTeam == away) & (h2h.FTR == "H")) | ((h2h.AwayTeam == away) & (h2h.FTR == "A"))
-                st.markdown(f"**{home}** {hw.sum()} · empates {(h2h.FTR == 'D').sum()} · **{away}** {aw.sum()} — "
-                            f"media goles {(h2h.FTHG + h2h.FTAG).mean():.2f}, córners {(h2h.HC + h2h.AC).mean():.1f}")
+                    sm = mdl.stats[stat]
+                    lh, la = sm.expect(home, away)
+                lam = {"Total": lh + la, "Local": lh, "Visitante": la}[amb]
+                line = k3.number_input("Línea (ej. 6.5)", 0.5, 150.5, float(np.floor(lam)) + 0.5, 1.0,
+                                       key=f"calc_line_{stat}_{amb}_{i}")
+                casa = k4.number_input("Cuota de tu casa (opcional)", 0.0, 100.0, 0.0, 0.05, key="calc_casa")
+                near = sorted({max(0.5, float(np.floor(lam)) + 0.5 + d) for d in range(-3, 4)} | {line})
+                if stat == "Goles":
+                    tbl = goal_lines(p["matrix"], amb, near)
+                else:
+                    tbl = line_probs(lam, {"Total": sm.r, "Local": sm.rh, "Visitante": sm.ra}[amb], near)
+                sel_ = tbl[tbl["Línea"] == line].iloc[0]
+                c1, c2, c3 = st.columns(3)
+                c1.metric(f"{stat} esperados ({amb.lower()})", f"{lam:.2f}")
+                c2.metric(f"Más de {line:g}", pct(sel_["Más de"]), f'cuota justa {1 / max(sel_["Más de"], 1e-9):.2f}',
+                          delta_color="off")
+                c3.metric(f"Menos de {line:g}", pct(sel_["Menos de"]), f'cuota justa {1 / max(sel_["Menos de"], 1e-9):.2f}',
+                          delta_color="off")
+                if casa > 1:
+                    ev_mas, ev_menos = sel_["Más de"] * casa - 1, sel_["Menos de"] * casa - 1
+                    st.info(f"Con cuota {casa:.2f}: apostar a **Más de {line:g}** rinde {ev_mas:+.1%} a la larga; "
+                            f"a **Menos de {line:g}** {ev_menos:+.1%}. Positivo = la casa paga más de lo justo según el modelo.")
+                st.dataframe(tbl.assign(**{"Cuota justa más": 1 / tbl["Más de"].clip(lower=1e-9),
+                                           "Cuota justa menos": 1 / tbl["Menos de"].clip(lower=1e-9),
+                                           "Más de": (tbl["Más de"] * 100).round(1), "Menos de": (tbl["Menos de"] * 100).round(1)}),
+                             hide_index=True, column_config={"Más de": st.column_config.NumberColumn("Más de %", format="%.1f%%"),
+                                                             "Menos de": st.column_config.NumberColumn("Menos de %", format="%.1f%%"),
+                                                             "Cuota justa más": st.column_config.NumberColumn(format="%.2f"),
+                                                             "Cuota justa menos": st.column_config.NumberColumn(format="%.2f")})
+                st.caption("Cuota justa = 1 ÷ probabilidad: es lo mínimo que debería pagar la casa para no perder a la larga. "
+                           "Goles: anclados a las cuotas del mercado. Resto: estadísticas de liga (local en casa, visitante fuera), "
+                           "comprobado en backtest: cuando dice 75 % sale ≈75 %.")
+        for tab, side, name in ((s2, "home", home), (s3, "away", away)):
+            if tab.open:
+                with tab:
+                    if side in teams:
+                        render_team(teams[side]["id"], name, f"m_{side}", slug)
+                    else:
+                        st.info("No se encontró el equipo en ESPN.")
+        if s4.open:
+            with s4:
+                if not ev:
+                    st.caption("No se encontró este partido en ESPN.")
+                else:
+                    lu = data.lineups(slug, ev["id"])
+                    cols = st.columns(2)
+                    for col, side in zip(cols, ("home", "away")):
+                        with col:
+                            t = teams[side]
+                            st.markdown(f"### {t['displayName']}")
+                            sq = data.squad(liga_eq(t["id"], slug), t["id"])
+                            if lu and side in lu:
+                                st.success(", ".join(lu[side][1]), title=f"Alineación confirmada ({lu[side][0]})")
+                            elif not sq.empty:
+                                st.info(", ".join(data.probable_xi(sq)["Jugador"]), title="Alineación probable (titularidades, sin lesionados)")
+                            if not sq.empty:
+                                inj = sq[sq["Lesión"] != ""]
+                                if not inj.empty:
+                                    st.error(", ".join(f"{x.Jugador} ({x.Lesión})" for x in inj.itertuples()), title="Bajas / dudas")
+        if s5.open:
+            with s5:
+                h2h = df[((df.HomeTeam == home) & (df.AwayTeam == away)) | ((df.HomeTeam == away) & (df.AwayTeam == home))].tail(8)
+                if h2h.empty:
+                    st.caption("Sin enfrentamientos en las últimas temporadas de esta liga.")
+                else:
+                    st.dataframe(h2h[["Date", "HomeTeam", "FTHG", "FTAG", "AwayTeam", "HC", "AC", "HY", "AY"]]
+                                 .rename(columns={"Date": "Fecha", "HomeTeam": "Local", "FTHG": "GL", "FTAG": "GV", "AwayTeam": "Visitante",
+                                                  "HC": "CórnL", "AC": "CórnV", "HY": "AmL", "AY": "AmV"}), hide_index=True)
+                    hw = ((h2h.HomeTeam == home) & (h2h.FTR == "H")) | ((h2h.AwayTeam == home) & (h2h.FTR == "A"))
+                    aw = ((h2h.HomeTeam == away) & (h2h.FTR == "H")) | ((h2h.AwayTeam == away) & (h2h.FTR == "A"))
+                    st.markdown(f"**{home}** {hw.sum()} · empates {(h2h.FTR == 'D').sum()} · **{away}** {aw.sum()} — "
+                                f"media goles {(h2h.FTHG + h2h.FTAG).mean():.2f}, córners {(h2h.HC + h2h.AC).mean():.1f}")
 
 # ===== Equipos =====
-if tabs[2].open:
-    with tabs[2]:
+if T_EQ.open:
+    with T_EQ:
         lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values() and s not in UEFA], format_func=E.COMPS.get, key="eq_liga")
         m = season(lg)
         teams = dict(zip(m.HomeTeam, m.home_id)) | dict(zip(m.AwayTeam, m.away_id))
@@ -442,8 +522,8 @@ if tabs[2].open:
         render_team(teams[name], name, "eq", lg)
 
 # ===== Jugadores =====
-if tabs[3].open:
-    with tabs[3]:
+if T_JUG.open:
+    with T_JUG:
         lg = st.selectbox("Liga", [s for s in E.COMPS if s in SLUG.values() and s not in UEFA], format_func=E.COMPS.get, key="jug_liga")
         P = league_players(lg)
         if P.empty:
@@ -462,8 +542,8 @@ if tabs[3].open:
             st.caption("Estadísticas de liga (ESPN). Para estadísticas por competición y casa/fuera de un equipo: pestaña Equipos → Jugadores.")
 
 # ===== Ligas =====
-if tabs[4].open:
-    with tabs[4]:
+if T_LIG.open:
+    with T_LIG:
         lg = st.selectbox("Liga", list(LNAME), format_func=LNAME.get, key="lig_liga")
         df = res[lg]
         cur = df[df["Season"] == data.SEASONS[-1]] if "Season" in df else df
@@ -540,15 +620,15 @@ def live(slugs):
                 b.markdown("\n".join(f"- {x}" for x in evlist) or "_Sin incidencias_")
 
 
-if tabs[5].open:
-    with tabs[5]:
+if T_LIVE.open:
+    with T_LIVE:
         default = [s for s in E.COMPS if s in SLUG.values()]  # ya incluye UEFA
         chosen = st.multiselect("Competiciones", list(E.COMPS), default, format_func=E.COMPS.get, key="live_comps")
         live(chosen)
 
 # ===== Alertas =====
-if watcher.LOCAL and tabs[6].open:
-    with tabs[6]:
+if watcher.LOCAL and T_AL.open:
+    with T_AL:
         cfg = watcher.load_cfg()
         state = json.loads(watcher.STATE.read_text("utf-8")) if watcher.STATE.exists() else {}
         ago = time.time() - state.get("ultima_vuelta", 0)
