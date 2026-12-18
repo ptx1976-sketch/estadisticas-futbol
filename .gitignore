@@ -1,5 +1,3 @@
 cache/
 __pycache__/
-alertas.json
-alertas_estado.json
 *.bat

@@ -1,5 +1,4 @@
 """App de estadísticas y apuestas de fútbol. Ejecuta: streamlit run app.py (o iniciar.bat)"""
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -11,7 +10,7 @@ import streamlit as st
 import importlib, os, sys
 # Streamlit Cloud, tras un git push, vuelve a ejecutar app.py pero deja en memoria los módulos viejos
 # (ImportError con funciones nuevas). Recargamos los nuestros si su archivo cambió; orden: data antes que espn_data.
-for _n in ("data", "espn_data", "model", "features", "watcher"):
+for _n in ("data", "espn_data", "model", "features"):
     _m = sys.modules.get(_n)
     if _m and os.path.getmtime(_m.__file__) > getattr(_m, "_cargado", 0):
         _m = importlib.reload(_m)
@@ -19,7 +18,6 @@ for _n in ("data", "espn_data", "model", "features", "watcher"):
 
 import data
 import espn_data as E
-import watcher
 import features
 from model import LeagueModel, form, goal_lines, line_probs
 
@@ -229,8 +227,8 @@ PROB_COL = {"Prob": st.column_config.ProgressColumn("Prob %", min_value=0, max_v
 
 
 # ---------- navegación: secciones del menú + pila «atrás» (partido → equipo → liga → …) ----------
-SECC = ["Partidos", "En directo", "Apuestas", "Equipos", "Jugadores", "Ligas"] + (["Alertas"] if watcher.LOCAL else [])
-ICON = {"Partidos": "⚽", "En directo": "🔴", "Apuestas": "🎯", "Equipos": "👥", "Jugadores": "🧍", "Ligas": "🏆", "Alertas": "🔔"}
+SECC = ["Partidos", "En directo", "Apuestas", "Equipos", "Jugadores", "Ligas"]
+ICON = {"Partidos": "⚽", "En directo": "🔴", "Apuestas": "🎯", "Equipos": "👥", "Jugadores": "🧍", "Ligas": "🏆"}
 VISTA = ("nav", "partido", "equipo", "liga")
 FLAG = {"eng": "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "esp": "🇪🇸", "ger": "🇩🇪", "ita": "🇮🇹", "fra": "🇫🇷", "ned": "🇳🇱", "por": "🇵🇹", "tur": "🇹🇷",
         "bel": "🇧🇪", "aut": "🇦🇹", "nor": "🇳🇴", "swe": "🇸🇪", "uefa": "🇪🇺"}
@@ -898,9 +896,15 @@ def live(slugs):
                     if state == "pre":
                         continue
                     stats = {}
-                    for k, lab in (("totalShots", "Tiros"), ("shotsOnTarget", "A puerta"), ("wonCorners", "Córners"),
+                    for k, lab in (("totalShots", "Remates"), ("shotsOnTarget", "Remates a puerta"), ("wonCorners", "Córners"),
                                    ("possessionPct", "Posesión %"), ("foulsCommitted", "Faltas")):
                         stats[lab] = [E._stat(side["home"], k), E._stat(side["away"], k)]
+                    try:  # paradas y fueras de juego solo vienen en la ficha del partido (una petición, solo del partido abierto)
+                        box = {t["team"]["id"]: t for t in data.espn(f'{slug}/summary?event={e["id"]}', 20)["boxscore"]["teams"]}
+                        for k, lab in (("saves", "Paradas"), ("offsides", "Fueras de juego")):
+                            stats[lab] = [E._stat(box.get(side[x]["team"]["id"], {}), k) for x in ("home", "away")]
+                    except Exception:
+                        st.caption("ESPN aún no da paradas ni fueras de juego de este partido.")
                     cards = {"Amarillas": [0, 0], "Rojas": [0, 0]}
                     evlist = []
                     for d in c.get("details", []):
@@ -920,53 +924,7 @@ def live(slugs):
                     b.markdown("\n".join(f"- {x}" for x in evlist) or "_Sin incidencias_")
 
 
-# ===== Alertas =====
-def pagina_alertas():
-    cfg = watcher.load_cfg()
-    state = json.loads(watcher.STATE.read_text("utf-8")) if watcher.STATE.exists() else {}
-    ago = time.time() - state.get("ultima_vuelta", 0)
-    if ago < 120:
-        st.success(f"Vigilante activo (última comprobación hace {ago:.0f} s).")
-    else:
-        st.error("El vigilante no está en marcha. Ciérralo todo y abre iniciar.bat, que lo arranca junto a la app.")
-    st.markdown(f"""**Cómo recibir los avisos en el móvil:**
-1. Instala la app **ntfy** (Google Play / F-Droid).
-2. Pulsa ➕ y suscríbete al tema: `{cfg['topic']}`
-3. En el PC también puedes verlos en el navegador: https://ntfy.sh/{cfg['topic']}""")
-    if st.button("Enviar notificación de prueba", icon=":material/notifications:"):
-        try:
-            watcher.send(cfg["topic"], "Prueba ⚽", "Si ves esto, las alertas funcionan.")
-            st.toast("Enviada")
-        except Exception as e:
-            st.error(f"No se pudo enviar: {e}")
-    # partidos elegibles: los próximos de las 12 ligas + los ya elegidos (aunque estén en juego)
-    cand = {str(r["id"]): {"slug": r["slug"], "label": f'{r["Date"]:%d/%m} {r["Time"]} · {LNAME[r["Div"]]} · {r["HomeTeam"]} - {r["AwayTeam"]}'}
-            for _, r in fx.iterrows()}
-    cand = {**cfg.get("partidos", {}), **cand}
-    with st.form("alertas"):
-        activo = st.toggle("Alertas activadas", cfg["activo"])
-        modo = st.radio("¿De qué partidos quieres avisos?", watcher.MODOS, watcher.MODOS.index(cfg.get("modo", watcher.MODOS[0])))
-        elegidos = st.multiselect("1) Partidos que quiero seguir", list(cand), [k for k in cfg.get("partidos", {}) if k in cand],
-                                  format_func=lambda k: cand[k]["label"], placeholder="Elige uno o varios partidos")
-        eq = st.text_input("2) Equipos (separados por comas, p. ej.: real madrid, betis)", cfg.get("equipos", ""))
-        comps = st.multiselect("3) Competiciones", list(E.COMPS), [c for c in cfg["competiciones"] if c in E.COMPS],
-                               format_func=E.COMPS.get, help="Se usan en las opciones 2 y 3.")
-        st.markdown("**Qué avisos quieres** (solo llegan los que marques)")
-        ev = st.pills("Avisarme de", watcher.EVENTOS, selection_mode="multi", default=cfg["eventos"])
-        st.markdown("**Umbrales de estadísticas** (0 = desactivado): un aviso cuando el total del partido llega a ese número, "
-                    "p. ej. Córners totales 9")
-        cols = st.columns(3)
-        um = {}
-        for j, name in enumerate(watcher.UMBRALES):
-            um[name] = cols[j % 3].number_input(name, 0, 60, int(cfg.get("umbrales", {}).get(name, 0)), key=f"um_{name}")
-        if st.form_submit_button("Guardar", type="primary"):
-            watcher.save_cfg({**cfg, "activo": activo, "modo": modo, "partidos": {k: cand[k] for k in elegidos},
-                              "eventos": ev, "competiciones": comps, "equipos": eq,
-                              "umbrales": {k: v for k, v in um.items() if v}})
-            st.toast("Alertas guardadas: el vigilante las aplica en la siguiente vuelta (≤30 s)")
-
-
-# ---------- enrutado: cada sección dibuja su lista o su ficha ----------
+# ===== página según el menú (los avisos en directo son notificaciones del APK) =====
 if NAV == "Partidos":
     if ss["partido"] in set(fx["id"]):
         pagina_partido(ss["partido"])
@@ -988,7 +946,5 @@ elif NAV == "Jugadores":
     tabla_jugadores(_l, "jug")
 elif NAV == "Ligas":
     pagina_liga()
-elif NAV == "Alertas":
-    pagina_alertas()
 
 st.caption("⚠️ Las probabilidades son estimaciones estadísticas, no garantías. Apuesta solo lo que puedas permitirte perder. +18.")
