@@ -198,6 +198,14 @@ GLOBAL_CSS = """<style>
   align-items:center;justify-content:center;font-size:.7rem;font-weight:700;color:#fff}
 .forma .V{background:#1FA45B}.forma .E{background:#7A8292}.forma .D{background:#D9364A}
 .st-key-lado [data-testid="stButtonGroup"]>div{width:100%}.st-key-lado button{flex:1}
+/* armonía y visibilidad: el mismo «activo» azul en pastillas y segmentos (el menú superior conserva su subrayado) */
+.st-key-topnav button{font-size:.95rem!important;color:#C9D1E0!important}
+[data-testid="stBaseButton-pillsActive"],[data-testid="stBaseButton-segmented_controlActive"]{
+  background:#3D6BFF!important;border-color:#3D6BFF!important;color:#fff!important}
+[data-testid="stBaseButton-pills"],[data-testid="stBaseButton-segmented_control"]{color:#C9D1E0!important;font-weight:600}
+.stTabs [data-baseweb="tab"]{color:#AAB2C2;font-size:.95rem}.stTabs [aria-selected="true"]{color:#fff!important}
+[data-testid="stCaptionContainer"]{color:#B3BBCB!important}
+h3{font-size:1.15rem!important;margin-top:.6rem!important}
 </style>"""
 
 def cmp_bars(rows):
@@ -325,6 +333,11 @@ def all_teams():
         for n, t in list(zip(m.HomeTeam, m.home_id)) + list(zip(m.AwayTeam, m.away_id)):
             out.setdefault(t, (n, s))
     return out
+
+
+def pills_liga(opciones, key, fmt, **kw):
+    """Selector de competición igual en todas las secciones (pastillas con bandera)."""
+    return st.pills("Competición", opciones, required=True, key=key, format_func=fmt, label_visibility="collapsed", **kw)
 
 
 def abrir_equipo(tid, name, slug, **kw):
@@ -565,6 +578,14 @@ def pagina_partido(mid):
                        title="Por qué no entran en el cálculo")
     if tA.open:
         with tA:
+            ce = filas_estrella(fx.loc[[i]])
+            st.markdown(f"**⭐ Cuotas estrella del partido ({len(ce)})**")
+            if ce.empty:
+                st.caption(f"Ninguna selección de cuota ≥ {features.CUOTA_MIN:.2f} suma {features.ESTRELLA_MIN_PTS} puntos netos.")
+            else:
+                st.dataframe(ce.drop(columns=["idx", "Fecha y hora", "Liga", "Partido"]).assign(Prob=lambda d: (d.Prob * 100).round(1)),
+                             hide_index=True, column_config={**PROB_COL, **ESTRELLA_COLS})
+            st.markdown("**Todos los mercados**")
             m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
             m["Cuota justa"] = 1 / m["Prob"]
             m["Prob"] = (m["Prob"] * 100).round(1)
@@ -686,8 +707,7 @@ def pagina_equipo():
 
 def lista_equipos():
     ligas_ = [s for s in E.COMPS if s in SLUG.values() and s not in UEFA]
-    lg = st.pills("Liga", ligas_, default=ligas_[0], required=True, key="eq_liga", format_func=lambda s: f"{flag(s)} {E.COMPS[s]}",
-                  label_visibility="collapsed")
+    lg = pills_liga(ligas_, "eq_liga", lambda s: f"{flag(s)} {E.COMPS[s]}", default=ligas_[0])
     ids = team_ids(DIV[lg])
     tab = {n: t for n, t in ids.items()}
     with st.container(border=True, gap=None):
@@ -704,8 +724,8 @@ def pagina_liga():
     div = ss["liga"]
     if ss["hist"] and ss["hist"][-1].get("nav") != "Ligas":
         boton_atras("atras_l")
-    st.selectbox("Competición", list(LNAME), index=list(LNAME).index(div), key=f"lsel_{div}", format_func=lambda d: f"{flag(SLUG[d])} {LNAME[d]}",
-                 on_change=lambda k: ss.update(liga=ss[k]), args=(f"lsel_{div}",), label_visibility="collapsed")
+    pills_liga(list(LNAME), f"lsel_{div}", lambda d: f"{flag(SLUG[d])} {LNAME[d]}", default=div,
+               on_change=lambda k: ss.update(liga=ss[k]), args=(f"lsel_{div}",))
     st.html(f'<div class="th"><div style="font-size:2.6rem">{flag(SLUG[div])}</div><div><b>{esc(LNAME[div])}</b>'
             f'<small>Temporada actual</small></div></div>')
     tC, tP, tA, tJ = st.tabs(["Clasificación", "Partidos", "Apuestas", "Jugadores"], key=f"lt_{div}", on_change="rerun")
@@ -722,8 +742,15 @@ def pagina_liga():
                     fila_partido(i, r, "lg", fecha=True)
     if tA.open:
         with tA:
-            f = picks[(picks["Liga"] == LNAME[div]) & (picks["Prob"] >= 0.7) & (picks["Cuota justa"] >= 1.2)]
-            tabla_picks(f.sort_values("Prob", ascending=False).head(40), f"lga_{div}")
+            v = st.segmented_control("Ver", ["Más probables", "⭐ Cuotas estrella"], default="Más probables", required=True,
+                                     key=f"lgv_{div}", label_visibility="collapsed")
+            if v == "Más probables":
+                f = picks[(picks["Liga"] == LNAME[div]) & (picks["Prob"] >= 0.7) & (picks["Cuota justa"] >= 1.2)]
+                tabla_picks(f.sort_values("Prob", ascending=False).head(40), f"lga_{div}")
+            else:
+                g = fx[(fx["Div"] == div) & (fx["Date"] < hoy + pd.Timedelta(days=5))]
+                f = filas_estrella(g) if not g.empty else pd.DataFrame()
+                tabla_picks(f.sort_values(["Puntos", "Prob"], ascending=False) if not f.empty else f, f"lge_{div}", ESTRELLA_COLS)
     if tJ.open:
         with tJ:
             if SLUG[div] in UEFA:
@@ -740,7 +767,10 @@ def tabla_jugadores(lg, key):
         return
     for c in ("Tiros", "A puerta", "Amarillas", "Faltas", "Asist"):
         P[f"{c}/PJ"] = (P[c] / P["PJ"].clip(lower=1)).round(2)
-    c1, c2, c3 = st.columns(3)
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        c1 = st.container(width=260)
+        c2 = st.popover("Filtros", icon=":material/tune:")
+    c3 = c2
     by = c1.selectbox("Ordenar por", ["Goles", "Asist", "Tiros", "A puerta", "Amarillas", "Rojas", "Faltas",
                                       "Goles/PJ", "Tiros/PJ", "A puerta/PJ", "Amarillas/PJ", "Faltas/PJ"], key=f"{key}_by")
     pos = c2.multiselect("Posición", sorted(P["Pos"].unique()), key=f"{key}_pos")
@@ -778,51 +808,69 @@ def tabla_picks(f, key, extra_cfg=None):
     st.caption("Toca una fila para abrir el partido.")
 
 
-def gran_valor(ligas):
-    st.warning("Selecciones con cuota más alta (probabilidad 30–62 %, cuota justa ≈1,6–3,3) que tienen al menos dos "
-               "argumentos a favor: casa/fuera, racha, goles y córners/tarjetas de sus partidos, bajas del rival y "
-               "goleadores en forma. La probabilidad es la del modelo: en el backtest estos factores no mejoraron lo que "
-               "ya dicen las cuotas, así que son razones para decidir tú, no una ventaja garantizada sobre la casa.",
-               title="Cómo leer esto")
-    ndias = st.segmented_control("Partidos de", [2, 3, 5], default=2, required=True, key="gv_dias",
-                                 format_func=lambda d: "hoy y mañana" if d == 2 else f"próximos {d} días")
-    sub = fx[(fx["Date"] < hoy + pd.Timedelta(days=ndias)) & fx["Div"].map(LNAME).isin(ligas)]
-    if sub.empty:
-        st.info("No hay partidos en esos días con el filtro de ligas.")
-        return
+ESTRELLA_COLS = {"Puntos": st.column_config.NumberColumn("Puntos", help="A favor − en contra"),
+                 "Cuota": st.column_config.NumberColumn("Cuota", format="%.2f", help="Mejor cuota publicada; si no hay, la justa"),
+                 "Por qué puede salir": st.column_config.TextColumn(width="large"),
+                 **{c: st.column_config.NumberColumn(c, width="small") for c in features.CATS}}
+
+
+def filas_estrella(sub):
+    """Cuotas estrella de los partidos de sub (índices de fx)."""
     keys = {(liga_eq(t, SLUG[r["Div"]]), t) for _, r in sub.iterrows() for t in (r["home_id"], r["away_id"])}
-    with st.spinner("Revisando bajas y goleadores de cada equipo…"), ThreadPoolExecutor(8) as ex:
+    with st.spinner("Revisando goleadores y plantillas de cada equipo…"), ThreadPoolExecutor(8) as ex:
         sqs = dict(zip(keys, ex.map(lambda k: plantilla(*k), keys)))
     rows = []
     for i, r in sub.iterrows():
         sq = lambda t: sqs.get((liga_eq(t, SLUG[r["Div"]]), t))
-        cuotas = {m["Mercado"]: m["Cuota"] for m in preds[i]["markets"]}
-        for x in features.razones(res[r["Div"]], r["HomeTeam"], r["AwayTeam"], preds[i]["markets"], sq(r["home_id"]), sq(r["away_id"])):
+        for x in features.estrellas(res[r["Div"]], r["HomeTeam"], r["AwayTeam"], preds[i]["markets"], sq(r["home_id"]), sq(r["away_id"])):
             rows.append({"idx": i, "Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}', "Liga": LNAME[r["Div"]],
-                         "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', "Mercado": x["Mercado"],
-                         "Prob": x["Prob"], "Cuota justa": 1 / x["Prob"], "Cuota": cuotas.get(x["Mercado"]),
-                         "Argumentos": x["Argumentos"], "Por qué puede salir": x["Por qué puede salir"]})
-    st.subheader(f"Apuestas de gran valor ({len(rows)})")
-    if not rows:
-        st.info("Ninguna selección de cuota alta reúne dos argumentos a favor en esos días.")
+                         "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', **x})
+    cols = ["idx", "Fecha y hora", "Liga", "Partido", "Mercado", "Estrellas", "Puntos", "Prob", "Cuota", *features.CATS,
+            "En contra", "Por qué puede salir"]
+    return pd.DataFrame(rows, columns=cols)
+
+
+AVISO_ESTRELLA = (f"Selecciones con cuota de **{features.CUOTA_MIN:.2f} o más** (la mejor publicada; si no hay, la justa) que "
+                  "suman puntos por **tendencia** (últimos 5), **clasificación** (puesto y resultados contra rivales de ese nivel), "
+                  "**casa/fuera**, **goles a favor y en contra**, **enfrentamiento de estilos** (tiros a puerta generados y "
+                  "concedidos, córners, faltas/tarjetas, xG) y **jugadores** (goleadores, asistentes, tarjeteros). Puntos = a "
+                  "favor − en contra; ★ = cada 2 puntos. La probabilidad es la del modelo: los puntos son motivos para decidir, "
+                  "no una ventaja sobre la casa: en el backtest (3 temporadas, 3.300 estrellas de 1X2 y ±2,5) acertaron "
+                  "lo mismo que ya decía la cuota y el ROI fue negativo (−2 % a −18 %). Ver backtest_estrellas.py.")
+
+
+def cuotas_estrella(ligas):
+    st.info(AVISO_ESTRELLA, icon=":material/star:")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        ndias = st.segmented_control("Partidos de", [2, 3, 5], default=2, required=True, key="ce_dias", label_visibility="collapsed",
+                                     format_func=lambda d: "Hoy y mañana" if d == 2 else f"Próximos {d} días")
+        pmin = st.select_slider("Puntos mínimos", list(range(features.ESTRELLA_MIN_PTS, 11)), features.ESTRELLA_MIN_PTS + 1,
+                                key="ce_pts", label_visibility="collapsed", format_func=lambda v: f"≥ {v} puntos")
+    sub = fx[(fx["Date"] < hoy + pd.Timedelta(days=ndias)) & fx["Div"].map(LNAME).isin(ligas)]
+    if sub.empty:
+        st.info("No hay partidos en esos días con el filtro de ligas.")
         return
-    tabla_picks(pd.DataFrame(rows).sort_values(["Argumentos", "Prob"], ascending=False), "gv",
-                {"Por qué puede salir": st.column_config.TextColumn(width="large")})
-    st.caption("Más argumentos = más motivos a favor, no más probabilidad. 'Mejor cuota' solo en ligas con cuotas publicadas.")
+    f = filas_estrella(sub)
+    f = f[f["Puntos"] >= pmin]
+    st.subheader(f"⭐ Cuotas estrella ({len(f)})")
+    tabla_picks(f.sort_values(["Puntos", "Prob"], ascending=False), "ce", ESTRELLA_COLS)
+    st.caption("Columnas por factor = puntos a favor (máx. 3 cada uno). «Estilos» se calcula con estadísticas de juego: "
+               "no hay datos públicos gratuitos de la formación táctica.")
 
 
 def pagina_apuestas():
     with st.container(horizontal=True, vertical_alignment="center"):
-        vista = st.segmented_control("Ver", ["Más probables", "Gran valor"], default="Más probables", required=True,
-                                     key="ap_vista", label_visibility="collapsed")
+        vista = st.segmented_control("Ver", ["Más probables", "⭐ Cuotas estrella"], default="Más probables", required=True,
+                                     key="ap_vista2", label_visibility="collapsed")
         with st.popover("Filtros", icon=":material/tune:"):
             ligas = st.multiselect("Ligas", list(LNAME.values()), list(LNAME.values()), key="f_ligas")
             tipos = st.multiselect("Mercados", sorted(picks["Tipo"].unique()), sorted(picks["Tipo"].unique()), key="f_tipos")
+            st.caption("Probabilidad y cuota justa: solo en «Más probables».")
             pmin = st.slider("Probabilidad mínima", 0.50, 0.95, 0.70, 0.01, key="f_pmin")
             cmin = st.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01, key="f_cmin",
                              help="Evita picks del tipo 'más de 0.5 goles' a cuota 1.05 que no compensan.")
-    if vista == "Gran valor":
-        gran_valor(ligas)
+    if vista != "Más probables":
+        cuotas_estrella(ligas)
         return
     f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos) & (picks["Prob"] >= pmin) & (picks["Cuota justa"] >= cmin)]
     orden = st.segmented_control("Ordenar por", ["Próximos partidos primero", "Más probables primero"],
@@ -931,7 +979,7 @@ if NAV == "Partidos":
     else:  # sin selección, o el partido ya salió de la lista
         lista_partidos()
 elif NAV == "En directo":
-    with st.expander("Competiciones", icon=":material/filter_list:"):
+    with st.popover("Filtros", icon=":material/tune:"):
         chosen = st.multiselect("Competiciones", list(E.COMPS), [s for s in E.COMPS if s in SLUG.values()],
                                 format_func=E.COMPS.get, key="live_comps", label_visibility="collapsed")
     live(chosen)
@@ -941,8 +989,7 @@ elif NAV == "Equipos":
     pagina_equipo() if ss["equipo"] else lista_equipos()
 elif NAV == "Jugadores":
     _lj = [s for s in E.COMPS if s in SLUG.values() and s not in UEFA]
-    _l = st.pills("Liga", _lj, default=_lj[0], required=True, key="jug_liga", format_func=lambda s: f"{flag(s)} {E.COMPS[s]}",
-                  label_visibility="collapsed")
+    _l = pills_liga(_lj, "jug_liga", lambda s: f"{flag(s)} {E.COMPS[s]}", default=_lj[0])
     tabla_jugadores(_l, "jug")
 elif NAV == "Ligas":
     pagina_liga()
