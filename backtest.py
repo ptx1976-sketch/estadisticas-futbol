@@ -21,17 +21,19 @@ def outcome(name, r):
     }
     if name in fixed:
         return fixed[name]
-    m = re.match(r"(Más|Menos) de ([\d.]+) (goles|córners|amarillas)", name)
+    m = re.match(r"(Más|Menos) de ([\d.]+) (goles|córners|amarillas|tiros a puerta|tiros|faltas|paradas)$", name)
     if not m:
         return None
-    tot = {"goles": hg + ag, "córners": r["HC"] + r["AC"], "amarillas": r["HY"] + r["AY"]}[m[3]]
+    tot = {"goles": hg + ag, "córners": r["HC"] + r["AC"], "amarillas": r["HY"] + r["AY"], "tiros": r["HS"] + r["AS"],
+           "tiros a puerta": r["HST"] + r["AST"], "faltas": r["HF"] + r["AF"],
+           "paradas": max(r["AST"] - ag, 0) + max(r["HST"] - hg, 0)}[m[3]]
     if pd.isna(tot):
         return None
     return tot > float(m[2]) if m[1] == "Más" else tot < float(m[2])
 
 
 def family(name):
-    for k in ("córners", "amarillas", "goles"):
+    for k in ("córners", "amarillas", "goles", "tiros a puerta", "tiros", "faltas", "paradas"):
         if name.endswith(k):
             return k
     return "Ambos marcan" if "Ambos" in name else "1X2/doble/equipo"

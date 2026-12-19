@@ -10,7 +10,7 @@ import streamlit as st
 import importlib, os, sys
 # Streamlit Cloud, tras un git push, vuelve a ejecutar app.py pero deja en memoria los módulos viejos
 # (ImportError con funciones nuevas). Recargamos los nuestros si su archivo cambió; orden: data antes que espn_data.
-for _n in ("data", "espn_data", "model", "features"):
+for _n in ("data", "espn_data", "model", "statarea", "tipstrr", "features"):
     _m = sys.modules.get(_n)
     if _m and os.path.getmtime(_m.__file__) > getattr(_m, "_cargado", 0):
         _m = importlib.reload(_m)
@@ -19,6 +19,8 @@ for _n in ("data", "espn_data", "model", "features"):
 import data
 import espn_data as E
 import features
+import statarea
+import tipstrr
 from model import LeagueModel, form, goal_lines, line_probs
 
 st.set_page_config(page_title="Apuestas fútbol: estadísticas", page_icon="⚽", layout="wide", initial_sidebar_state="collapsed")
@@ -76,7 +78,7 @@ def load():
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
     odds = data.fixtures()  # cuotas (solo la jornada en curso de las ligas que publica football-data)
     now = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None)  # la nube va en UTC; los partidos, en hora de Madrid
-    up = allm[(allm.Date >= now.normalize()) & (allm.Date < now.normalize() + pd.Timedelta(days=9))]
+    up = allm[(allm.Date >= now.normalize() - pd.Timedelta(days=3)) & (allm.Date < now.normalize() + pd.Timedelta(days=9))]
     parts = []
     for div, slug in SLUG.items():
         u = up[up.slug == slug].copy()
@@ -235,14 +237,15 @@ PROB_COL = {"Prob": st.column_config.ProgressColumn("Prob %", min_value=0, max_v
 
 
 # ---------- navegación: secciones del menú + pila «atrás» (partido → equipo → liga → …) ----------
-SECC = ["Partidos", "En directo", "Apuestas", "Equipos", "Jugadores", "Ligas"]
-ICON = {"Partidos": "⚽", "En directo": "🔴", "Apuestas": "🎯", "Equipos": "👥", "Jugadores": "🧍", "Ligas": "🏆"}
+SECC = ["Partidos", "En directo", "Apuestas", "Asistente", "Equipos", "Jugadores", "Ligas"]
+ICON = {"Partidos": "⚽", "En directo": "🔴", "Apuestas": "🎯", "Equipos": "👥", "Jugadores": "🧍", "Ligas": "🏆", "Asistente": "🤖"}
 VISTA = ("nav", "partido", "equipo", "liga")
 FLAG = {"eng": "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "esp": "🇪🇸", "ger": "🇩🇪", "ita": "🇮🇹", "fra": "🇫🇷", "ned": "🇳🇱", "por": "🇵🇹", "tur": "🇹🇷",
         "bel": "🇧🇪", "aut": "🇦🇹", "nor": "🇳🇴", "swe": "🇸🇪", "uefa": "🇪🇺"}
 DIV = {v: k for k, v in SLUG.items()}  # slug ESPN -> clave de liga
 ss = st.session_state
-for _k, _v in (("nav", "Partidos"), ("partido", None), ("equipo", None), ("liga", None), ("hist", []), ("selgen", 0)):
+for _k, _v in (("nav", "Partidos"), ("partido", None), ("equipo", None), ("liga", None), ("hist", []), ("selgen", 0),
+               ("ia_partido", None)):
     ss.setdefault(_k, _v)
 
 
@@ -300,6 +303,19 @@ def fila_partido(i, r, ctx, fecha=False):
     p1, px, p2 = mk["1 (gana local)"], mk["X (empate)"], mk["2 (gana visitante)"]
     cls = lambda p: "v" if p == max(p1, px, p2) else ""
     hora = f'{r["Time"]}<br><small>{dname(r["Date"])}</small>' if fecha else r["Time"]
+    jg = resultados().get(r["id"])
+    if jg and not pd.isna(jg["FTHG"]):  # jugado o en juego: marcador en vez de probabilidades
+        fin = jg["estado"] == E.FINAL
+        gana = lambda a, b: "v" if fin and a > b else ""
+        cuando = f'<br><small>{dname(r["Date"])}</small>' if fecha else ""
+        fila(f'p{r["id"]}_{ctx}',
+             f'<div class="fila"><div class="hora {"" if fin else "vivo"}">{"Final" if fin else "En juego"}{cuando}</div><div class="eq">'
+             f'<div><img src="{logo(r["home_id"])}" alt="">{esc(r["HomeTeam"])}</div>'
+             f'<div><img src="{logo(r["away_id"])}" alt="">{esc(r["AwayTeam"])}</div></div>'
+             f'<div class="pr"><b class="{gana(jg["FTHG"], jg["FTAG"])}">{jg["FTHG"]:.0f}</b>'
+             f'<b class="{gana(jg["FTAG"], jg["FTHG"])}">{jg["FTAG"]:.0f}</b></div></div>',
+             ir, ("Partidos",), {"partido": r["id"]}, f'{r["HomeTeam"]} - {r["AwayTeam"]}')
+        return
     fila(f'p{r["id"]}_{ctx}',
          f'<div class="fila"><div class="hora">{hora}</div><div class="eq">'
          f'<div><img src="{logo(r["home_id"])}" alt="">{esc(r["HomeTeam"])}</div>'
@@ -353,6 +369,38 @@ def sel_fila(key, fn):
 
 
 # ---------- bloques reutilizables ----------
+GRUPOS = {"⚔️ Ataque": ["Goles", "Tiros", "Tiros a puerta", "Córners", "Fueras de juego", "Centros"],
+          "🛡️ Defensa": ["Goles (rival)", "Tiros (rival)", "Tiros a puerta (rival)", "Córners (rival)", "Paradas",
+                        "Tiros bloqueados", "Entradas", "Intercepciones"],
+          "🟨 Disciplina": ["Faltas", "Faltas (rival)", "Amarillas", "Amarillas (rival)", "Rojas"],
+          "🎯 Juego": ["Posesión %", "Pases", "Balones largos", "Fueras de juego (rival)"]}
+
+
+def comparar_equipos(teams, home, away, slug, mid):
+    """Local contra visitante en vertical: medias por partido, por grupos desplegables (sin tablas anchas)."""
+    cond = st.segmented_control("Partidos", ["General", "Condición de hoy"], default="General", required=True,
+                                key=f"cmpc_{mid}", label_visibility="collapsed",
+                                help="«Condición de hoy»: el local solo en casa y el visitante solo fuera")
+    logs = {}
+    for side in ("home", "away"):
+        lg_, _ = tlog(teams[side]["id"], slug)
+        if cond != "General" and not lg_.empty:
+            lg_ = lg_[lg_["Condición"] == ("Casa" if side == "home" else "Fuera")]
+        logs[side] = lg_
+    if any(l.empty for l in logs.values()):
+        st.info("Sin partidos jugados de alguno de los dos equipos.")
+        return
+    m = {s: l.select_dtypes("number").mean() for s, l in logs.items()}
+    st.caption(f"Media por partido, temporada en todas las competiciones · {home}: {len(logs['home'])} PJ · {away}: {len(logs['away'])} PJ")
+    for i, (g, cols) in enumerate(GRUPOS.items()):
+        cols = [c for c in cols if c in m["home"] and (m["home"][c] or m["away"][c])]
+        if cols:
+            with st.expander(g, expanded=i == 0):
+                cmp_bars([(c.replace(" (rival)", " concedidos").replace("Goles concedidos", "Goles encajados"),
+                           m["home"][c], m["away"][c], ".0f" if c in ("Pases", "Posesión %") else ".1f") for c in cols])
+    for side, nm in (("home", home), ("away", away)):
+        with st.expander(f"📋 Detalle de {nm}"):
+            render_team(teams[side]["id"], nm, f"m_{side}", slug)
 def render_team(team_id, name, key, slug):
     log, pl = tlog(team_id, slug)
     if log.empty:
@@ -371,22 +419,33 @@ def render_team(team_id, name, key, slug):
     if t1.open:
         with t1:
             s = E.team_summary(L)
-            idx = [i for o in ORDER for i in (o, f"{o} (rival)") if i in s.index]
-            st.dataframe(s.loc[idx], height=min(38 * len(idx) + 70, 1000))
-            st.caption("«(rival)» = lo que hace el contrario contra este equipo: goles encajados, tiros recibidos, etc.")
+            c = st.segmented_control("Condición", ["General", "Casa", "Fuera"], default="General", required=True,
+                                     key=f"{key}_t1c_{team_id}", label_visibility="collapsed")
+            sub = s[c]
+            tab = pd.DataFrame({"Equipo (media)": [sub.loc[o, "Media"] for o in ORDER if o in sub.index],
+                                "Rival (media)": [sub.loc[f"{o} (rival)", "Media"] if f"{o} (rival)" in sub.index else np.nan
+                                                  for o in ORDER if o in sub.index],
+                                "Total": [sub.loc[o].iloc[0] for o in ORDER if o in sub.index]},
+                               index=[o for o in ORDER if o in sub.index])
+            st.dataframe(tab.round(2), height=min(36 * len(tab) + 45, 700))
+            st.caption(f"{sub.columns[0]} · «Rival» = lo que le hace el contrario: goles encajados, tiros recibidos, etc.")
     if t2.open:
         with t2:
             cols = [c for c in ["Goles", "Goles (rival)", "Tiros", "Tiros a puerta", "Córners", "Córners (rival)", "Faltas",
                                 "Amarillas", "Rojas", "Fueras de juego", "Paradas", "Posesión %"] if c in L]
-            g = L.groupby(["Competición", "Condición"])
-            tab = g[cols].mean().round(2)
-            tab.insert(0, "PJ", g.size())
-            tab.insert(1, "V-E-D", g["Resultado"].agg(lambda r: f'{(r == "V").sum()}-{(r == "E").sum()}-{(r == "D").sum()}'))
-            st.dataframe(tab)
-            st.caption("Medias por partido según competición y si juega en casa o fuera.")
+            for comp, gc in L.groupby("Competición"):
+                r = gc["Resultado"]
+                with st.expander(f"{comp} · {len(gc)} PJ · {(r == 'V').sum()}-{(r == 'E').sum()}-{(r == 'D').sum()}"):
+                    tab = gc.groupby("Condición")[cols].mean().T.round(2)
+                    tab.columns = [f"{c} ({(gc['Condición'] == c).sum()})" for c in tab.columns]
+                    st.dataframe(tab, height=min(36 * len(tab) + 45, 520))
+            st.caption("Medias por partido de cada competición, en casa y fuera (entre paréntesis, partidos jugados).")
     if t3.open:
         with t3:
-            st.dataframe(L.sort_values("Fecha", ascending=False), hide_index=True)
+            corta = ["Fecha", "Rival", "Condición", "Resultado", "Goles", "Goles (rival)"]
+            todas = st.toggle("Todas las columnas", False, key=f"{key}_t3all_{team_id}")
+            st.dataframe(L.sort_values("Fecha", ascending=False), hide_index=True,
+                         column_order=None if todas else [c for c in corta if c in L])
     if t4.open:
         with t4:
             if P.empty:
@@ -396,14 +455,24 @@ def render_team(team_id, name, key, slug):
                                             label_visibility="collapsed")
                 if cond in ("Casa", "Fuera"):
                     P = P[P["Condición"] == cond]
-                st.dataframe(E.player_summary(P), hide_index=True, height=460)
+                ps = E.player_summary(P)
+                todas = st.toggle("Todas las columnas", False, key=f"{key}_t4all_{team_id}")
+                st.dataframe(ps, hide_index=True, height=460,
+                             column_order=None if todas else [c for c in ("Jugador", "Pos", "PJ", "Goles", "Asist", "A puerta") if c in ps])
+
+
+COLS_LIGA = {"Básico": ["PJ", "Pts", "DG", "Forma"], "Goles": ["GF", "GC", "Goles/p", "Encajados/p", "+2.5 %", "Ambos marcan %"],
+             "Tiros": ["Tiros/p", "A puerta/p", "xG/p", "xGC/p"], "Córners y tarjetas": ["Córners/p", "Amarillas/p", "Faltas/p"]}
 
 
 def tabla_liga(div, key, resaltar=()):
     df = res[div]
     cur = df[df["Season"] == data.SEASONS[-1]] if "Season" in df else df
-    cond = st.segmented_control("Condición", ["General", "Casa", "Fuera"], default="General", key=f"{key}_cond",
-                                label_visibility="collapsed")
+    with st.container(horizontal=True):
+        cond = st.segmented_control("Condición", ["General", "Casa", "Fuera"], default="General", key=f"{key}_cond",
+                                    label_visibility="collapsed")
+        grupo = st.segmented_control("Columnas", list(COLS_LIGA), default="Básico", required=True, key=f"{key}_grp",
+                                     label_visibility="collapsed")
     rows = []
     for t in sorted(set(cur.HomeTeam) | set(cur.AwayTeam)):
         h = cur[cur.HomeTeam == t] if cond != "Fuera" else cur.iloc[0:0]
@@ -439,7 +508,8 @@ def tabla_liga(div, key, resaltar=()):
         if tid:
             abrir_equipo(tid, names[i], SLUG[div])
     st.dataframe(sty, hide_index=True, height=min(36 * len(tab) + 40, 760), key=k, on_select=partial(sel_fila, k, abrir_fila),
-                 selection_mode="single-row", column_config={"#": st.column_config.NumberColumn(width=30)})
+                 selection_mode="single-row", column_config={"#": st.column_config.NumberColumn(width=30)},
+                 column_order=["#", "Equipo"] + [c for c in COLS_LIGA[grupo] if c in tab])
     st.caption("Toca un equipo para abrir su ficha.")
 
 
@@ -448,8 +518,45 @@ res, models, fx = load()
 picks, preds = all_picks()
 # load() se guarda 3 h: al cambiar de día, quitar ya los partidos del día anterior (hora de Madrid)
 hoy = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None).normalize()
-fx = fx[fx["Date"] >= hoy]
+ahora = pd.Timestamp.now(tz="Europe/Madrid").tz_localize(None)
+fx["ko"] = fx["Date"] + pd.to_timedelta(fx["Time"] + ":00")
+fxa = fx[fx["Date"] >= hoy - pd.Timedelta(days=3)]  # Partidos: también los últimos 3 días (con su resultado)
+fx = fxa[fxa["ko"] > ahora]  # apuestas, estrellas y combinadas: solo partidos sin empezar
 picks = picks[picks["idx"].isin(fx.index)]
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def resultados():
+    """id ESPN -> fila del partido (estado, marcador y estadísticas) de las competiciones cubiertas; caché 15 min."""
+    m = matches(list(SLUG.values()))
+    return {} if m.empty else m[m["estado"] != "pre"].set_index("id").to_dict("index")
+
+
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def sa_todo(d0, d1):
+    with ThreadPoolExecutor(6) as ex:
+        dfs = [d for d in ex.map(statarea.dia, pd.date_range(d0, d1)) if not d.empty]
+    return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+
+
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
+def tips_tipstrr():
+    return tipstrr.tips()
+
+
+def tip_de(i):
+    """Tip gratuito de Tipstrr para el partido fxa.loc[i], o None."""
+    r = fxa.loc[i]
+    nm = lambda t, n: all_teams().get(t, (n,))[0]
+    return tipstrr.emparejar(tips_tipstrr(), r["Date"], nm(r["home_id"], r["HomeTeam"]), nm(r["away_id"], r["AwayTeam"]))
+
+
+def sa_de(i):
+    """Fila de statarea (pronóstico de su web y votos de sus tipsters) del partido fxa.loc[i], o None."""
+    r = fxa.loc[i]
+    nm = lambda t, n: all_teams().get(t, (n,))[0]  # nombre ESPN (más completo que el de football-data)
+    return statarea.emparejar(sa_todo(fxa["Date"].min(), fxa["Date"].max()), r["ko"],
+                              nm(r["home_id"], r["HomeTeam"]), nm(r["away_id"], r["AwayTeam"]))
 
 if "_goto" in ss:  # navegación pedida desde «En directo» (fragmento: no puede cambiar el menú en su propia ejecución)
     ir(**ss.pop("_goto"))
@@ -488,26 +595,28 @@ ss["_nav"] = NAV
 
 # ===== Partidos: lista por día y competición → ficha del partido =====
 def lista_partidos():
-    if fx.empty:
-        st.info("No hay partidos próximos.")
+    if fxa.empty:
+        st.info("No hay partidos.")
         return
-    dias = sorted(fx["Date"].unique())
-    dia = st.pills("Día", dias, default=dias[0], required=True, key="p_dia", label_visibility="collapsed",
+    dias = sorted(fxa["Date"].unique())
+    dia = st.pills("Día", dias, default=hoy if hoy in dias else dias[0], required=True, key="p_dia", label_visibility="collapsed",
                    format_func=dname)
-    sub = fx[fx["Date"] == dia]
+    sub = fxa[fxa["Date"] == dia]
     orden = {d: i for i, d in enumerate(LNAME)}
     for div, g in sorted(sub.groupby("Div", sort=False), key=lambda x: orden.get(x[0], 99)):
         with st.container(border=True, gap=None):
             cab_liga(div, f"d{pd.Timestamp(dia):%m%d}", f"{len(g)} partidos")
             for i, r in g.iterrows():
                 fila_partido(i, r, "lst")
-    st.caption("% = probabilidad de que gane cada equipo (en verde, el resultado más probable).")
+    st.caption("% = probabilidad de que gane cada equipo (en verde, el más probable). Partidos jugados: marcador final; "
+               "toca uno para ver sus estadísticas.")
 
 
 def pagina_partido(mid):
     boton_atras("atras_p")
-    i = fx.index[fx["id"] == mid][0]
-    r, p = fx.loc[i], preds[i]
+    i = fxa.index[fxa["id"] == mid][0]
+    r, p = fxa.loc[i], preds[i]
+    empezado = i not in fx.index
     div, home, away = r["Div"], r["HomeTeam"], r["AwayTeam"]
     slug, df = SLUG[div], res[div]
     mk = {m["Mercado"]: m["Prob"] for m in p["markets"]}
@@ -519,6 +628,10 @@ def pagina_partido(mid):
     except Exception as e:
         st.warning(f"ESPN no responde ahora mismo: {e}")
     teams = {x["homeAway"]: x["team"] for x in ev["competitions"][0]["competitors"]} if ev else {}
+    jg = resultados().get(mid)
+    if ev and ev["status"]["type"]["state"] != "pre":
+        jg = E.event_row(ev, slug)
+    jugado = bool(jg) and not pd.isna(jg["FTHG"])
 
     with st.container(border=True, gap="xsmall"):
         cab_liga(div, "mh", f'{dname(r["Date"])} {r["Date"]:%d/%m}')
@@ -526,18 +639,36 @@ def pagina_partido(mid):
             for side, tid, name in (("home", r["home_id"], home), ("away", r["away_id"], away)):
                 if side == "away":
                     with st.container(width="stretch"):
-                        st.html(f'<div class="mh-c"><div class="h">{r["Time"]}</div><small>{dname(r["Date"])}</small></div>')
+                        st.html(f'<div class="mh-c"><div class="h">{jg["FTHG"]:.0f} - {jg["FTAG"]:.0f}</div><small>'
+                                f'{"Final" if jg["estado"] == E.FINAL else "En juego"}</small></div>' if jugado else
+                                f'<div class="mh-c"><div class="h">{r["Time"]}</div><small>{dname(r["Date"])}</small></div>')
                 with st.container(width="stretch"):
                     fila(f"mh{side}", f'<div class="mh-eq"><img src="{logo(tid)}" alt="">{esc(name)}'
                                       f'{forma_html(form(df, name))}</div>',
                          abrir_equipo, (teams[side]["id"] if side in teams else tid, name, slug), label=f"Ver {name}")
-        st.caption("¿Quién gana?")
+        if jugado:  # estadísticas reales del partido (ESPN) en lugar del pronóstico
+            st.caption("Estadísticas del partido")
+            cmp_bars([(lab, jg.get(h, np.nan), jg.get(a, np.nan), ".0f") for lab, h, a in (
+                ("Goles", "FTHG", "FTAG"), ("Remates", "HS", "AS"), ("Remates a puerta", "HST", "AST"), ("Córners", "HC", "AC"),
+                ("Faltas", "HF", "AF"), ("Amarillas", "HY", "AY"), ("Rojas", "HR", "AR"))])
+            sa = sa_de(i)
+            if sa is not None and sa.get("TIP"):
+                gh, ga = jg["FTHG"], jg["FTAG"]
+                res_ = "1" if gh > ga else "2" if gh < ga else "X"
+                ok = res_ in sa["TIP"] if sa["TIP"] in ("1", "X", "2", "1X", "X2", "12") else None
+                st.caption(f'Pronóstico previo de statarea: **{sa["TIP"]}**' + ("" if ok is None else " · ✔ acertó" if ok else " · ✖ falló")
+                           + ("" if jg["estado"] == E.FINAL else " (por ahora)"))
+            if jg["estado"] != E.FINAL:
+                st.caption("Marcador en directo con hasta 15 min de retraso: en «En directo» se actualiza cada 30 s.")
+        st.caption("¿Quién gana?" if not jugado else "Pronóstico (calculado con datos que ya pueden incluir este partido)")
         win_bar(mk["1 (gana local)"], mk["X (empate)"], mk["2 (gana visitante)"])
         cmp_bars([("Goles esperados", p["xG local"], p["xG visitante"], ".2f"),
                   ("Córners esperados", p.get("córners local", np.nan), p.get("córners visitante", np.nan), ".1f"),
                   ("Amarillas esperadas", p.get("tarjetas local", np.nan), p.get("tarjetas visitante", np.nan), ".1f")])
         st.caption(f'Goles: {p["fuente goles"]}. Solo estadísticas: {p["modelo xG"][0]:.2f} - {p["modelo xG"][1]:.2f}')
 
+    st.button("Pregunta al asistente por este partido", icon=":material/smart_toy:", type="tertiary", key=f"ia_{mid}",
+              on_click=ir, args=("Asistente",), kwargs={"ia_partido": mid})
     tR, tA, tE, tL, tH, tC = st.tabs(["Resumen", "Apuestas", "Estadísticas", "Alineaciones", "Cara a cara", "Clasificación"],
                                      key=f"pt_{mid}", on_change="rerun")
     if tR.open:
@@ -578,13 +709,18 @@ def pagina_partido(mid):
                        title="Por qué no entran en el cálculo")
     if tA.open:
         with tA:
-            ce = filas_estrella(fx.loc[[i]])
-            st.markdown(f"**⭐ Cuotas estrella del partido ({len(ce)})**")
-            if ce.empty:
-                st.caption(f"Ninguna selección de cuota ≥ {features.CUOTA_MIN:.2f} suma {features.ESTRELLA_MIN_PTS} puntos netos.")
+            if empezado:
+                st.info("Partido empezado o terminado: ya no se proponen apuestas.")
             else:
-                st.dataframe(ce.drop(columns=["idx", "Fecha y hora", "Liga", "Partido"]).assign(Prob=lambda d: (d.Prob * 100).round(1)),
-                             hide_index=True, column_config={**PROB_COL, **ESTRELLA_COLS})
+                ce = filas_estrella(fx.loc[[i]])
+                st.markdown(f"**⭐ Cuotas estrella del partido ({len(ce)})**")
+                if ce.empty:
+                    st.caption(f"Ninguna selección de cuota ≥ {features.CUOTA_MIN:.2f} suma {features.ESTRELLA_MIN_PTS} puntos netos.")
+                else:
+                    detalle_estrellas(ce)
+            if not empezado and len(teams) == 2:
+                fueras_juego(teams, slug)
+            comparativa(i, p)
             st.markdown("**Todos los mercados**")
             m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
             m["Cuota justa"] = 1 / m["Prob"]
@@ -635,14 +771,10 @@ def pagina_partido(mid):
                            "comprobado en backtest: cuando dice 75 % sale ≈75 %.")
     if tE.open:
         with tE:
-            with st.container(key="lado"):
-                side = st.segmented_control("Equipo", ["home", "away"], default="home", required=True, key=f"lado_{mid}",
-                                            format_func={"home": home, "away": away}.get, label_visibility="collapsed")
-            st.caption("Estadísticas de la temporada en todas las competiciones.")
-            if side in teams:
-                render_team(teams[side]["id"], {"home": home, "away": away}[side], f"m_{side}", slug)
+            if len(teams) < 2:
+                st.info("No se encontró el partido en ESPN.")
             else:
-                st.info("No se encontró el equipo en ESPN.")
+                comparar_equipos(teams, home, away, slug, mid)
     if tL.open:
         with tL:
             if not ev:
@@ -734,9 +866,9 @@ def pagina_liga():
             tabla_liga(div, f"lg_{div}")
     if tP.open:
         with tP:
-            g = fx[fx["Div"] == div]
+            g = fxa[fxa["Div"] == div]
             if g.empty:
-                st.info("No hay partidos de esta competición en los próximos días.")
+                st.info("No hay partidos de esta competición en estos días.")
             with st.container(border=True, gap=None):
                 for i, r in g.iterrows():
                     fila_partido(i, r, "lg", fecha=True)
@@ -795,22 +927,29 @@ def plantilla(slug, team_id):
         return pd.DataFrame()
 
 
-def tabla_picks(f, key, extra_cfg=None):
+def tabla_picks(f, key, extra_cfg=None, orden=None):
     """Tabla de selecciones; tocar una fila abre la ficha del partido."""
     if f.empty:
         st.info("No hay selecciones con estos filtros.")
         return
-    mids = [fx.loc[i, "id"] for i in f["idx"]]
+    mids = [fxa.loc[i, "id"] for i in f["idx"]]
     k = f'{key}_{ss["selgen"]}'
-    st.dataframe(f.drop(columns=["idx", "ko"], errors="ignore").assign(Prob=lambda d: (d["Prob"] * 100).round(1)),
+    f = f.assign(Prob=lambda d: (d["Prob"] * 100).round(1)) if "Prob" in f else f
+    st.dataframe(f.drop(columns=["idx", "ko"], errors="ignore"),
                  hide_index=True, column_config={**PROB_COL, **(extra_cfg or {})}, key=k, on_select=partial(sel_fila, k, lambda i: ir("Partidos", partido=mids[i])),
-                 selection_mode="single-row")
+                 selection_mode="single-row", column_order=orden)
     st.caption("Toca una fila para abrir el partido.")
 
 
 ESTRELLA_COLS = {"Puntos": st.column_config.NumberColumn("Puntos", help="A favor − en contra"),
                  "Cuota": st.column_config.NumberColumn("Cuota", format="%.2f", help="Mejor cuota publicada; si no hay, la justa"),
                  "Por qué puede salir": st.column_config.TextColumn(width="large"),
+                 "Sólida": st.column_config.CheckboxColumn("Sólida", help=f"≥{features.SOLIDA_PTS} puntos, nada en contra y statarea "
+                                                                     "(si tiene el partido) la ve en 50 % o más"),
+                 "Statarea %": st.column_config.NumberColumn("Statarea %", format="%d%%", help="Probabilidad que le da statarea.com"),
+                 "Ventaja %": st.column_config.NumberColumn("Ventaja %", format="%+.1f%%",
+                                                            help="Mejor cuota frente a la media de las casas (sin margen). Positivo = "
+                                                                 "pagan más que el consenso. No probado como rentable."),
                  **{c: st.column_config.NumberColumn(c, width="small") for c in features.CATS}}
 
 
@@ -822,12 +961,29 @@ def filas_estrella(sub):
     rows = []
     for i, r in sub.iterrows():
         sq = lambda t: sqs.get((liga_eq(t, SLUG[r["Div"]]), t))
-        for x in features.estrellas(res[r["Div"]], r["HomeTeam"], r["AwayTeam"], preds[i]["markets"], sq(r["home_id"]), sq(r["away_id"])):
+        real = {m["Mercado"]: m["Cuota"] for m in preds[i]["markets"] if m["Cuota"]}
+        for x in features.estrellas(res[r["Div"]], r["HomeTeam"], r["AwayTeam"], preds[i]["markets"], sq(r["home_id"]),
+                                    sq(r["away_id"]), sa=sa_de(i)):
+            # ventaja de precio: mejor cuota frente a la media de las casas sin margen (la prob de goles/1X2 está anclada a ella)
+            x["Ventaja %"] = round((x["Prob"] * real[x["Mercado"]] - 1) * 100, 1) if x["Mercado"] in real else None
             rows.append({"idx": i, "Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}', "Liga": LNAME[r["Div"]],
                          "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', **x})
-    cols = ["idx", "Fecha y hora", "Liga", "Partido", "Mercado", "Estrellas", "Puntos", "Prob", "Cuota", *features.CATS,
+    cols = ["idx", "Fecha y hora", "Liga", "Partido", "Mercado", "Sólida", "Estrellas", "Puntos", "Prob", "Statarea %", "Cuota", "Ventaja %",
+            *features.CATS,
             "En contra", "Por qué puede salir"]
     return pd.DataFrame(rows, columns=cols)
+
+
+def detalle_estrellas(ce):
+    """Cada selección en un desplegable (en vertical): puntos por factor y motivos."""
+    for _, x in ce.iterrows():
+        tit = f'{x["Estrellas"]} {x["Mercado"]} · cuota {x["Cuota"]:.2f} · {x["Prob"]:.0%}' + (" · ✅ sólida" if x["Sólida"] else "")
+        with st.expander(tit):
+            cmp = [f"**{c}** {x[c]}" for c in features.CATS if x[c]]
+            st.markdown(f'**{x["Puntos"]} puntos netos** ({x["En contra"]} en contra) · ' + " · ".join(cmp))
+            if not pd.isna(x.get("Statarea %")):
+                st.caption(f'Statarea: {x["Statarea %"]:.0f} %')
+            st.markdown("\n".join(f"- {r}" for r in str(x["Por qué puede salir"]).split(" · ")))
 
 
 AVISO_ESTRELLA = (f"Selecciones con cuota de **{features.CUOTA_MIN:.2f} o más** (la mejor publicada; si no hay, la justa) que "
@@ -836,7 +992,8 @@ AVISO_ESTRELLA = (f"Selecciones con cuota de **{features.CUOTA_MIN:.2f} o más**
                   "concedidos, córners, faltas/tarjetas, xG) y **jugadores** (goleadores, asistentes, tarjeteros). Puntos = a "
                   "favor − en contra; ★ = cada 2 puntos. La probabilidad es la del modelo: los puntos son motivos para decidir, "
                   "no una ventaja sobre la casa: en el backtest (3 temporadas, 3.300 estrellas de 1X2 y ±2,5) acertaron "
-                  "lo mismo que ya decía la cuota y el ROI fue negativo (−2 % a −18 %). Ver backtest_estrellas.py.")
+                  "lo mismo que ya decía la cuota y el ROI fue negativo (−2 % a −18 %). Las «sólidas» (765) acertaron el 53 % frente "
+                  "al 52 % que marcaba la cuota: ROI −4,5 %. Ver backtest_estrellas.py.")
 
 
 def cuotas_estrella(ligas):
@@ -850,18 +1007,143 @@ def cuotas_estrella(ligas):
     if sub.empty:
         st.info("No hay partidos en esos días con el filtro de ligas.")
         return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        solo = st.toggle("Solo sólidas", True, key="ce_solidas",
+                         help=f"≥{features.SOLIDA_PTS} puntos netos, ningún punto en contra y statarea (si tiene el partido) de acuerdo")
+        cmin, cmax = st.slider("Cuota entre", 1.50, 5.0, (1.60, 3.50), 0.05, key="ce_cuota",
+                               help="Por debajo de ~1,60 paga poco; por encima de ~3,50 el margen de la casa es mayor (en el "
+                                    "backtest, las cuotas de 4 a 10 perdieron un 16 %).")
     f = filas_estrella(sub)
-    f = f[f["Puntos"] >= pmin]
+    f = f[(f["Puntos"] >= pmin) & (f["Sólida"] | (not solo)) & f["Cuota"].between(cmin, cmax)]
     st.subheader(f"⭐ Cuotas estrella ({len(f)})")
-    tabla_picks(f.sort_values(["Puntos", "Prob"], ascending=False), "ce", ESTRELLA_COLS)
+    tabla_picks(f.sort_values(["Puntos", "Prob"], ascending=False), "ce", ESTRELLA_COLS,
+                ["Fecha y hora", "Partido", "Mercado", "Estrellas", "Cuota", "Prob", "Ventaja %", "Sólida"])
+    st.caption("Toca una fila: en la ficha del partido (pestaña Apuestas) verás los puntos de cada factor y los motivos.")
     st.caption("Columnas por factor = puntos a favor (máx. 3 cada uno). «Estilos» se calcula con estadísticas de juego: "
                "no hay datos públicos gratuitos de la formación táctica.")
 
 
+TRES = ["1 (gana local)", "X (empate)", "2 (gana visitante)"]
+
+
+def fueras_juego(teams, slug):
+    """Fueras de juego: no hay histórico en football-data; se estiman con lo que hace cada equipo y concede su rival (ESPN)."""
+    lh, _ = tlog(teams["home"]["id"], slug)
+    la, _ = tlog(teams["away"]["id"], slug)
+    c = "Fueras de juego"
+    if lh.empty or la.empty or c not in lh or c not in la or not (lh[c].sum() and la[c].sum()):
+        return
+    eh = (lh[c].mean() + la[f"{c} (rival)"].mean()) / 2
+    ea = (la[c].mean() + lh[f"{c} (rival)"].mean()) / 2
+    lam = eh + ea
+    with st.expander(f"🚩 Fueras de juego (aproximado): {lam:.1f} esperados ({eh:.1f} + {ea:.1f})"):
+        t = line_probs(lam, 500.0, [np.floor(lam) + 0.5 + d for d in (-2, -1, 0, 1, 2) if lam + d > 1])
+        t["Cuota justa más"] = 1 / t["Más de"].clip(lower=1e-6)
+        t["Cuota justa menos"] = 1 / t["Menos de"].clip(lower=1e-6)
+        st.dataframe(t.assign(**{"Más de": (t["Más de"] * 100).round(1), "Menos de": (t["Menos de"] * 100).round(1)}),
+                     hide_index=True, column_config={k: st.column_config.NumberColumn(format="%.2f") for k in
+                                                    ("Cuota justa más", "Cuota justa menos")})
+        st.caption("Sin calibrar con backtest (no hay histórico): media de lo que provoca cada uno y lo que concede su rival.")
+
+
+def comparativa(i, p):
+    """Nuestro modelo frente a statarea (su modelo) y los votos de sus tipsters, mercado a mercado."""
+    sa = sa_de(i)
+    st.markdown("**🆚 Comparativa con otras fuentes**")
+    tp = tip_de(i)
+    if tp is not None:
+        st.success(f'**{tp["Apuesta"]}** a {tp["Cuota T"]:.2f} — publicado el {tp["Publicado"]:%d/%m %H:%M}', title="Tip gratis de Tipstrr",
+                   icon=":material/campaign:")
+    if sa is None:
+        st.caption("statarea.com no tiene este partido (o no responde): sin comparativa.")
+        return
+    sp, (vt, nv) = statarea.probs(sa), statarea.votos(sa)
+    mk = {m["Mercado"]: m for m in p["markets"]}
+    rows = [{"Mercado": k, "Modelo %": round(mk[k]["Prob"] * 100), "Statarea %": round(v * 100),
+             "Diferencia": round((mk[k]["Prob"] - v) * 100), "Votos tipsters %": round(vt[k] * 100) if k in vt else None,
+             "Cuota": mk[k]["Cuota"]} for k, v in sp.items() if k in mk]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={
+        "Diferencia": st.column_config.NumberColumn(help="Modelo − statarea, en puntos"),
+        "Cuota": st.column_config.NumberColumn("Mejor cuota", format="%.2f")})
+    st.caption(f'TIP de statarea: **{sa["TIP"] or "–"}** · {nv} votos de sus usuarios · '
+               f'emparejado como «{sa["Local SA"]} - {sa["Visitante SA"]}» ({sa["Competición SA"]})')
+
+
+CANALES = """
+- **[Tipstrr](https://tipstrr.com)** · canal gratuito en Telegram **[t.me/tipstrrtips](https://t.me/tipstrrtips)**: un tip al día; registra el historial de cada tipster. *Integrado arriba.*
+- **[OLBG](https://www.olbg.com/best-tipsters/Football/1)**: clasificación de tipsters de fútbol por beneficio, gratis de seguir. Solo enlace: su web pide no descargar el contenido.
+- **[Statarea](https://www.statarea.com/predictions)**: modelo estadístico y votos de usuarios. *Integrado en la comparativa.*
+- **[Índice de precisión de tips.gg](https://tips.gg/article/football-tipsters-vs-ai-algorithms-crowds/)**: compara tipsters, IA, algoritmos y multitud en 1X2 (enero–septiembre 2026). **Todas las categorías perdieron dinero**: multitud −3,3 %, personas −3,7 %, IA −4,4 %, algoritmos −4,9 %.
+
+Comprueba siempre el **historial completo con cuotas** (no solo el % de aciertos) y desconfía de canales que venden «fijas» o piden pagar por grupos VIP.
+"""
+
+
+def seccion_tipstrr():
+    tp = tips_tipstrr()
+    with st.expander(f"📢 Tips gratis de Tipstrr ({len(tp)})", expanded=True, icon=":material/campaign:"):
+        if tp.empty:
+            st.caption("El canal de Tipstrr no responde ahora mismo.")
+            return
+        rows = []
+        for _, t in tp.sort_values("Publicado", ascending=False).iterrows():
+            mk = tipstrr.mercado(t)
+            m = fxa[(fxa["Date"] >= t["Publicado"].normalize() - pd.Timedelta(days=1)) & (fxa["Date"] <= t["Publicado"] + pd.Timedelta(days=2))]
+            nm = lambda tid, n: all_teams().get(tid, (n,))[0]
+            hit = m[[tipstrr.emparejar(tp[tp.index == t.name], r["Date"], nm(r["home_id"], r["HomeTeam"]),
+                                       nm(r["away_id"], r["AwayTeam"])) is not None for _, r in m.iterrows()]] if not m.empty else m
+            res_ = ""
+            if not hit.empty and (jg := resultados().get(hit.iloc[0]["id"])) and jg["estado"] == E.FINAL:
+                ok = tipstrr.acierto(mk, jg["FTHG"], jg["FTAG"]) if mk else None
+                res_ = f'{jg["FTHG"]:.0f}-{jg["FTAG"]:.0f} ' + ("✔" if ok else "✖" if ok is not None else "")
+            rows.append({"Publicado": f'{t["Publicado"]:%d/%m}', "Partido": f'{t["Local T"]} - {t["Visitante T"]}',
+                         "Apuesta": t["Apuesta"], "Cuota": t["Cuota T"], "Resultado": res_})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, column_config={"Cuota": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("Resultado solo de partidos de las ligas cubiertas en los últimos 3 días. Fuente: t.me/tipstrrtips.")
+
+
+def tipsters(ligas):
+    st.info("Compara el favorito de nuestro modelo con el pronóstico de **statarea.com** (su propio modelo y su TIP) y con lo que "
+            "votan sus usuarios. Las demás webs de tipsters (Forebet, PredictZ, WinDrawWin) bloquean el acceso automático. "
+            "Que coincidan todos no garantiza nada: es una segunda opinión.", icon=":material/compare_arrows:")
+    ndias = st.segmented_control("Partidos de", [2, 3, 5], default=2, required=True, key="tp_dias", label_visibility="collapsed",
+                                 format_func=lambda d: "Hoy y mañana" if d == 2 else f"Próximos {d} días")
+    sub = fx[(fx["Date"] < hoy + pd.Timedelta(days=ndias)) & fx["Div"].map(LNAME).isin(ligas)]
+    rows = []
+    for i, r in sub.iterrows():
+        sa = sa_de(i)
+        if sa is None:
+            continue
+        mk = {m["Mercado"]: m["Prob"] for m in preds[i]["markets"]}
+        sp, (vt, nv) = statarea.probs(sa), statarea.votos(sa)
+        fav = max(TRES, key=mk.get)
+        sfav = max(TRES, key=sp.get) if sp else None
+        vfav = max(TRES, key=vt.get) if nv >= 5 else None
+        tip = sa["TIP"]
+        acuerdo = [x for x in (sfav, vfav) if x] + ([tip] if tip in ("1", "X", "2") else [])
+        coinc = sum(fav == x or fav[0] == x for x in acuerdo)
+        rows.append({"idx": i, "Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}', "Liga": LNAME[r["Div"]],
+                     "Partido": f'{r["HomeTeam"]} - {r["AwayTeam"]}', "Modelo": f"{fav[0]} {mk[fav]:.0%}",
+                     "Statarea": f"{sfav[0]} {sp[sfav]:.0%}" if sfav else "–", "TIP": tip or "–",
+                     "Votos": f"{vfav[0]} {vt[vfav]:.0%} de {nv}" if vfav else "–",
+                     "Coinciden": f"{coinc}/{len(acuerdo)}" if acuerdo else "–", "_c": coinc - len(acuerdo),
+                     "+2.5 modelo %": round(mk.get("Más de 2.5 goles", np.nan) * 100),
+                     "+2.5 statarea %": round(sp["Más de 2.5 goles"] * 100) if sp else None})
+    seccion_tipstrr()
+    with st.expander("📣 Canales gratuitos de tipsters con historial público", icon=":material/link:"):
+        st.markdown(CANALES)
+    st.subheader(f"🆚 Modelo vs tipsters ({len(rows)} de {len(sub)} partidos con dato de statarea)")
+    if not rows:
+        st.info("statarea.com no tiene estos partidos o no responde ahora mismo.")
+        return
+    f = pd.DataFrame(rows).sort_values(["_c", "Fecha y hora"], ascending=[False, True]).drop(columns="_c")
+    tabla_picks(f, "tp", {"Coinciden": st.column_config.TextColumn(help="Cuántas fuentes (statarea, TIP, votos) eligen lo mismo que el modelo")})
+
+
 def pagina_apuestas():
     with st.container(horizontal=True, vertical_alignment="center"):
-        vista = st.segmented_control("Ver", ["Más probables", "⭐ Cuotas estrella"], default="Más probables", required=True,
-                                     key="ap_vista2", label_visibility="collapsed")
+        vista = st.segmented_control("Ver", ["Más probables", "⭐ Cuotas estrella", "🆚 Tipsters"], default="Más probables",
+                                     required=True, key="ap_vista2", label_visibility="collapsed")
         with st.popover("Filtros", icon=":material/tune:"):
             ligas = st.multiselect("Ligas", list(LNAME.values()), list(LNAME.values()), key="f_ligas")
             tipos = st.multiselect("Mercados", sorted(picks["Tipo"].unique()), sorted(picks["Tipo"].unique()), key="f_tipos")
@@ -869,6 +1151,9 @@ def pagina_apuestas():
             pmin = st.slider("Probabilidad mínima", 0.50, 0.95, 0.70, 0.01, key="f_pmin")
             cmin = st.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01, key="f_cmin",
                              help="Evita picks del tipo 'más de 0.5 goles' a cuota 1.05 que no compensan.")
+    if vista == "🆚 Tipsters":
+        tipsters(ligas)
+        return
     if vista != "Más probables":
         cuotas_estrella(ligas)
         return
@@ -896,6 +1181,128 @@ def pagina_apuestas():
         st.info("No hay suficientes partidos distintos con estos filtros.")
 
 
+# ===== Asistente (IA gratuita: Groq y, si falla, Gemini; la clave va en secrets o en variables de entorno) =====
+import requests
+
+IA = [("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-120b"),
+      ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", "gemini-flash-latest")]
+IA_MAX = 20  # mensajes por sesión: la URL es pública y la cuota gratuita es del dueño
+
+
+def clave(nombre):
+    try:
+        v = st.secrets.get(nombre)
+    except Exception:  # sin secrets.toml
+        v = None
+    return v or os.environ.get(nombre)
+
+
+def preguntar_ia(msgs):
+    """Respuesta del primer proveedor con clave que conteste. Nunca muestra ni registra la clave."""
+    err = "no hay ninguna clave configurada"
+    for nombre, url, env, modelo in IA:
+        k = clave(env)
+        if not k:
+            continue
+        try:
+            r = requests.post(url, json={"model": modelo, "messages": msgs, "temperature": 0.3},
+                              headers={"Authorization": f"Bearer {k}"}, timeout=90)
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"], nombre
+        except Exception as e:
+            err = f"{nombre}: {type(e).__name__} {getattr(getattr(e, 'response', None), 'status_code', '')}"
+    raise RuntimeError(err)
+
+
+SISTEMA = """Eres el asistente de una app de estadísticas y apuestas de fútbol. Respondes en español, claro y breve.
+Usa SOLO los datos del contexto (no inventes lesiones, alineaciones ni cuotas). Si algo no está en el contexto, dilo.
+Hechos que debes respetar y recordar cuando aconsejes:
+- Las probabilidades son estimaciones. En el backtest de 3 temporadas ningún filtro de la app (estrellas, sólidas, mejor
+  precio) ganó a la casa: las «sólidas» acertaron 53 % frente a 52 % implícito, ROI −4,5 %. Las cuotas de 4 a 10 perdieron un 16 %.
+- Los tipsters e IA públicos también pierden de media (índice tips.gg 2026: IA −4,4 %, personas −3,7 %).
+- Nunca prometas ganancias ni «fijas». Recomienda apostar poco, con un tope fijo, y recuerda que es +18.
+El usuario prefiere cuotas entre 1,60 y 3,50: las muy bajas pagan poco; avísale si propones algo por debajo de 1,60.
+Cuando te pidan una apuesta, elige entre las del contexto y explica por qué (puntos, statarea, tipsters, cuota), y su riesgo."""
+
+
+def contexto_ia(mid=None):
+    """Resumen de datos de la app para la IA: sólidas de los próximos 2 días, comparativa y, si hay, el partido elegido."""
+    partes = []
+    sub = fx[fx["Date"] < hoy + pd.Timedelta(days=2)]
+    if not sub.empty:
+        ce = filas_estrella(sub)
+        ce = ce[ce["Puntos"] >= features.ESTRELLA_MIN_PTS + 1].sort_values(["Sólida", "Puntos"], ascending=False).head(20)
+        partes.append("Cuotas estrella de hoy y mañana (Prob 0-1; Sólida = criterio estricto):\n" + ce[
+            ["Fecha y hora", "Partido", "Mercado", "Cuota", "Prob", "Puntos", "Sólida", "Statarea %"]].to_csv(index=False))
+    tp = tips_tipstrr()
+    if not tp.empty:
+        partes.append("Últimos tips gratis de Tipstrr:\n" + tp.tail(5)[["Publicado", "Local T", "Visitante T", "Apuesta", "Cuota T"]].to_csv(index=False))
+    if mid is not None and mid in set(fxa["id"]):
+        i = fxa.index[fxa["id"] == mid][0]
+        r, p = fxa.loc[i], preds[i]
+        m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
+        m = m[(m["Prob"] < 0.85) & (m["Prob"] > 0.25)].head(30)
+        partes.append(f'PARTIDO ELEGIDO: {r["HomeTeam"]} - {r["AwayTeam"]} ({LNAME[r["Div"]]}, {r["Date"]:%d/%m} {r["Time"]}).\n'
+                      f'Goles esperados {p["xG local"]:.2f} - {p["xG visitante"]:.2f}.\nMercados (Prob del modelo, Cuota = mejor publicada):\n'
+                      + m[["Mercado", "Prob", "Cuota"]].round(3).to_csv(index=False))
+        try:
+            partes.append("Contexto de liga:\n" + features.context(res[r["Div"]], r["HomeTeam"], r["AwayTeam"]).to_csv())
+        except Exception:
+            pass
+        sa = sa_de(i)
+        if sa is not None:
+            partes.append(f'Statarea: TIP {sa["TIP"]}, probabilidades {statarea.probs(sa)}, votos {statarea.votos(sa)}')
+        tp1 = tip_de(i)
+        if tp1 is not None:
+            partes.append(f'Tip de Tipstrr para este partido: {tp1["Apuesta"]} a {tp1["Cuota T"]}')
+        if i in fx.index:
+            ce = filas_estrella(fx.loc[[i]])
+            if not ce.empty:
+                partes.append("Estrellas del partido:\n" + ce[["Mercado", "Cuota", "Prob", "Puntos", "Sólida", "Por qué puede salir"]].to_csv(index=False))
+    return "\n\n".join(partes)[:24000]  # shortcut: recorte por tamaño; si se queda corto, resumir por partes
+
+
+def pagina_asistente():
+    st.info("Pregúntale lo que quieras sobre los partidos y apuestas de la app: «¿qué apuesta sólida hay hoy?», «¿por qué el "
+            "Betis tiene estrella?», «compárame el modelo con los tipsters»… Usa solo los datos de la app y una IA gratuita "
+            "(Groq o Gemini). No es un consejo financiero: ninguna IA gana a la casa de forma fiable.", icon=":material/smart_toy:")
+    ops = {None: "Ningún partido (solo las apuestas del día)"} | {
+        r["id"]: f'{r["Date"]:%d/%m} {r["Time"]} · {r["HomeTeam"]} - {r["AwayTeam"]}' for _, r in fx.iterrows()}
+    if ss.get("ia_partido") not in ops:
+        ss["ia_partido"] = None
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.selectbox("Partido", list(ops), format_func=ops.get, key="ia_partido", label_visibility="collapsed")
+        if st.button("Nueva conversación", icon=":material/refresh:", type="tertiary"):
+            ss["chat"] = []
+    if not any(clave(e) for _, _, e, _ in IA):
+        st.warning("Falta la clave de la IA. En Streamlit Cloud: **Manage app → Settings → Secrets** y añade una línea "
+                   '`GROQ_API_KEY = "tu_clave"` (gratis en console.groq.com) o `GEMINI_API_KEY = "…"` (aistudio.google.com).',
+                   icon=":material/key:")
+        return
+    chat = ss.setdefault("chat", [])
+    for m in chat:
+        st.chat_message(m["role"]).markdown(m["content"])
+    usados = sum(m["role"] == "user" for m in chat)
+    if usados >= IA_MAX:
+        st.caption(f"Límite de {IA_MAX} preguntas por sesión. Pulsa «Nueva conversación».")
+        return
+    q = st.chat_input("Escribe tu pregunta…")
+    if not q:
+        return
+    chat.append({"role": "user", "content": q})
+    st.chat_message("user").markdown(q)
+    with st.chat_message("assistant"), st.spinner("Pensando…"):
+        try:
+            ctx = contexto_ia(ss.get("ia_partido"))
+            txt, prov = preguntar_ia([{"role": "system", "content": SISTEMA + "\n\nCONTEXTO:\n" + ctx}] + chat[-10:])
+            st.markdown(txt)
+            st.caption(f"Respuesta de {prov}. Puede equivocarse: comprueba los datos en la app.")
+            chat.append({"role": "assistant", "content": txt})
+        except Exception as e:
+            chat.pop()
+            st.error(f"La IA no responde ahora mismo ({e}). Prueba en un rato.")
+
+
 # ===== En directo =====
 @st.fragment(run_every="30s")
 def live(slugs):
@@ -906,7 +1313,7 @@ def live(slugs):
     filtro = st.segmented_control("Estado", ["Todos", "En juego"], default="Todos", required=True, key="vivo_f",
                                   label_visibility="collapsed")
     st.caption(f"Actualizado {time.strftime('%H:%M:%S')} · se refresca solo cada 30 s · toca un partido para ver sus estadísticas")
-    ids_fx = set(fx["id"])
+    ids_fx = set(fxa["id"])
     for state, title in (("in", "En juego"), ("pre", "Hoy, próximos"), ("post", "Finalizados hoy")):
         evs = groups.get(state, [])
         if filtro == "En juego" and state != "in":
@@ -966,15 +1373,16 @@ def live(slugs):
                         who = ", ".join(x["displayName"] for x in d.get("athletesInvolved", []))
                         evlist.append(f'{d.get("clock", {}).get("displayValue", "")} {icon} {who} ({names.get(d.get("team", {}).get("id"), "")})')
                     stats.update(cards)
-                    a, b = st.columns([1, 1])
-                    with a:
+                    tS, tI = st.tabs(["Estadísticas", f"Incidencias ({len(evlist)})"], key=f'vt_{e["id"]}')
+                    with tS:
                         cmp_bars([(k, h, v, ".0f") for k, (h, v) in stats.items()])
-                    b.markdown("\n".join(f"- {x}" for x in evlist) or "_Sin incidencias_")
+                    with tI:
+                        st.markdown("\n".join(f"- {x}" for x in evlist) or "_Sin incidencias_")
 
 
 # ===== página según el menú (los avisos en directo son notificaciones del APK) =====
 if NAV == "Partidos":
-    if ss["partido"] in set(fx["id"]):
+    if ss["partido"] in set(fxa["id"]):
         pagina_partido(ss["partido"])
     else:  # sin selección, o el partido ya salió de la lista
         lista_partidos()
@@ -993,5 +1401,7 @@ elif NAV == "Jugadores":
     tabla_jugadores(_l, "jug")
 elif NAV == "Ligas":
     pagina_liga()
+elif NAV == "Asistente":
+    pagina_asistente()
 
 st.caption("⚠️ Las probabilidades son estimaciones estadísticas, no garantías. Apuesta solo lo que puedas permitirte perder. +18.")

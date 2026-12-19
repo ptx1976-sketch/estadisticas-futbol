@@ -1,3 +1,6 @@
 cache/
 __pycache__/
 *.bat
+
+# claves de la IA (nunca al repo público)
+.streamlit/secrets.toml

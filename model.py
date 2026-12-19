@@ -57,6 +57,9 @@ def _prep(df):
         df["GA"] = np.where(df["AxG"].notna(), 0.5 * df["FTAG"] + 0.5 * df["AxG"], df["FTAG"])
     else:
         df["GH"], df["GA"] = df["FTHG"], df["FTAG"]
+    if "HST" in df and "AST" in df:  # paradas de cada portero ≈ tiros a puerta del rival − sus goles
+        df["HSV"] = (df["AST"] - df["FTAG"]).clip(lower=0)
+        df["ASV"] = (df["HST"] - df["FTHG"]).clip(lower=0)
     return df
 
 
@@ -96,7 +99,7 @@ class LeagueModel:
         self.cards = Strength(df, "HY", "AY", ref) if "HY" in df else None
         # para la calculadora de líneas: cualquier estadística con columnas local/visitante
         self.stats = {"Córners": self.corners, "Amarillas": self.cards}
-        for name, h, a in (("Tiros", "HS", "AS"), ("Tiros a puerta", "HST", "AST"), ("Faltas", "HF", "AF")):
+        for name, h, a in (("Tiros", "HS", "AS"), ("Tiros a puerta", "HST", "AST"), ("Faltas", "HF", "AF"), ("Paradas", "HSV", "ASV")):
             if h in df and df[h].notna().sum() > 50:
                 self.stats[name] = Strength(df, h, a, ref, SHRINK_CORNERS)
         self.stats = {k: v for k, v in self.stats.items() if v is not None}
@@ -123,6 +126,12 @@ class LeagueModel:
             yh, ya = self.cards.expect(home, away)
             out["tarjetas local"], out["tarjetas visitante"] = yh, ya
             out["markets"] += line_markets("Amarillas", yh + ya, [2.5, 3.5, 4.5, 5.5], self.cards.r)
+        for name in ("Tiros", "Tiros a puerta", "Faltas", "Paradas"):  # sin cuotas publicadas: solo cuota justa
+            if name in self.stats:
+                lam = sum(self.stats[name].expect(home, away))
+                out[f"{name.lower()} esperados"] = lam
+                out["markets"] += line_markets(name, lam, [np.floor(lam) + 0.5 + d for d in (-2, -1, 0, 1, 2) if lam + d > 1],
+                                               self.stats[name].r)
         return out
 
 
@@ -173,7 +182,7 @@ def goal_markets(m, odds=None):
 
 def line_markets(label, lam, lines, r=500.0):
     # shortcut: no modela árbitro ni contexto del partido
-    p = _nb(lam, r)
+    p = _nb(lam, r, max(40, int(lam * 4) + 20))  # cola larga: con 40 valores se perdía masa en tiros (media ~25)
     out = []
     for L in lines:
         over = p[int(L) + 1:].sum()

@@ -107,7 +107,13 @@ def context(df, home, away):
 # ---------- «cuotas estrella»: cuota ≥ 1,50 con puntos a favor por factor ----------
 # Los puntos NO cambian la probabilidad (en el backtest de contexto no mejoraron a las cuotas): son razones para decidir.
 CUOTA_MIN, ESTRELLA_PMIN, ESTRELLA_MIN_PTS, CAT_MAX = 1.50, 0.28, 3, 3
-CATS = ["Tendencia", "Clasificación", "Casa/fuera", "Goles", "Estilos", "Jugadores"]
+CATS = ["Tendencia", "Clasificación", "Casa/fuera", "Goles", "Estilos", "Jugadores", "Tipsters"]
+SOLIDA_PTS = 6  # «sólida»: ≥6 puntos netos, nada en contra y statarea (si hay dato) no la ve por debajo del 50 %
+# una sola selección por grupo y partido (la más probable): así no salen a la vez «gana local» y «gana visitante»
+GRUPO = {**dict.fromkeys(["1", "X", "2", "1X", "X2", "Hm", "Am", "H15", "A15"], "resultado"),
+         **dict.fromkeys(["o25", "o35", "u25", "u15", "btts", "nobtts"], "goles"),
+         "corn_o": "córners", "corn_u": "córners", "cards_o": "tarjetas", "cards_u": "tarjetas"}
+TIP_KEY = {"1": "1", "X": "X", "2": "2", "1X": "1X", "X2": "X2"}
 NOMBRES = {"1": "1 (gana local)", "X": "X (empate)", "2": "2 (gana visitante)", "1X": "1X (doble oportunidad)",
            "X2": "X2 (doble oportunidad)", "o25": "Más de 2.5 goles", "u25": "Menos de 2.5 goles",
            "o35": "Más de 3.5 goles", "u15": "Menos de 1.5 goles", "btts": "Ambos marcan: Sí", "nobtts": "Ambos marcan: No",
@@ -125,9 +131,11 @@ def _media(g, c):
     return g[c].mean() if c in g and g[c].notna().sum() >= 3 else np.nan
 
 
-def estrellas(df, home, away, markets, sq_home=None, sq_away=None):
+def estrellas(df, home, away, markets, sq_home=None, sq_away=None, sa=None):
     """Selecciones con cuota ≥ 1,50 (real si la hay, si no la justa) puntuadas por tendencia, clasificación, casa/fuera,
-    goles a favor/contra, enfrentamiento de estilos (tiros, córners, faltas, xG) y jugadores. Puntos = a favor − en contra."""
+    goles a favor/contra, enfrentamiento de estilos (tiros, córners, faltas, xG), jugadores y tipsters (statarea: su %,
+    su TIP y los votos de sus usuarios; sa = fila de statarea.emparejar o None). Puntos = a favor − en contra."""
+    import statarea
     cur = (df[df["Season"] == df["Season"].max()] if "Season" in df else df).sort_values("Date")
     cur = cur[cur["FTHG"].notna()] if "FTHG" in cur else cur
     pts = defaultdict(lambda: dict.fromkeys(CATS, 0))
@@ -263,6 +271,16 @@ def estrellas(df, home, away, markets, sq_home=None, sq_away=None):
         if len(bajas) >= 2:
             add(rwin, "Jugadores", 1, f"{team} con {len(bajas)} bajas/dudas ({', '.join(bajas['Jugador'].head(3))})")
 
+    # tipsters y fuente paralela (statarea): sus probabilidades, su TIP y los votos de sus usuarios en 1X2
+    sp, (vt, nv) = statarea.probs(sa), statarea.votos(sa)
+    for k, mk in NOMBRES.items():
+        if sp.get(mk, 0) >= 0.55:
+            add([k], "Tipsters", 2 if sp[mk] >= 0.65 else 1, f"statarea le da un {sp[mk]:.0%}")
+        if nv >= 10 and vt.get(mk, 0) >= 0.6:
+            add([k], "Tipsters", 1, f"{vt[mk]:.0%} de {nv} tipsters de statarea votan esto")
+    if sa is not None and TIP_KEY.get(sa.get("TIP")):
+        add([TIP_KEY[sa["TIP"]]], "Tipsters", 1, f"TIP de statarea: {sa['TIP']}")
+
     probs = {m["Mercado"]: m["Prob"] for m in markets}
     cuotas = {m["Mercado"]: m.get("Cuota") for m in markets}
     cuota = lambda mk: cuotas.get(mk) or 1 / probs[mk]
@@ -284,6 +302,13 @@ def estrellas(df, home, away, markets, sq_home=None, sq_away=None):
         neto = sum(cats.values()) - contra
         juego = [c for c in CATS if c != "Jugadores" and cats[c] > 0]
         if neto >= ESTRELLA_MIN_PTS and len([c for c in CATS if cats[c] > 0]) >= 2 and juego:
-            out.append({"Mercado": mk, "Prob": probs[mk], "Cuota": round(cuota(mk), 2), "Puntos": neto, "En contra": contra,
-                        "Estrellas": "★" * min(5, (neto + 1) // 2), **cats, "Por qué puede salir": " · ".join(why[k])})
-    return sorted(out, key=lambda x: (-x["Puntos"], -x["Prob"]))
+            spk = sp.get(mk)
+            out.append({"_g": GRUPO.get(k, k), "Mercado": mk, "Prob": probs[mk], "Cuota": round(cuota(mk), 2), "Puntos": neto,
+                        "En contra": contra, "Estrellas": "★" * min(5, (neto + 1) // 2),
+                        "Sólida": neto >= SOLIDA_PTS and contra == 0 and (spk is None or spk >= 0.5),
+                        "Statarea %": None if spk is None else round(spk * 100), **cats,
+                        "Por qué puede salir": " · ".join(why[k])})
+    mejor = {}
+    for x in sorted(out, key=lambda x: -x["Prob"]):  # la más probable de cada grupo
+        mejor.setdefault(x.pop("_g"), x)
+    return sorted(mejor.values(), key=lambda x: (-x["Puntos"], -x["Prob"]))
