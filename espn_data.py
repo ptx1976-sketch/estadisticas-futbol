@@ -32,7 +32,8 @@ def _month_events(slug, m):
     past = m < pd.Timestamp.now().to_period("M")
     try:
         return espn(f"{slug}/scoreboard?dates={m:%Y%m}&limit=500", 30 * 86400 if past else 900).get("events", [])
-    except Exception:
+    except Exception as e:
+        print(f"[espn] {slug} {m}: {e}", flush=True)
         return []
 
 
@@ -42,6 +43,24 @@ def _stat(comp, name):
         return float(v)
     except (TypeError, ValueError):
         return np.nan
+
+
+def _am(x):
+    """Cuota americana (+150 / -200) a decimal."""
+    try:
+        x = float(str(x).replace("+", ""))
+    except (TypeError, ValueError):
+        return np.nan
+    return 1 + x / 100 if x > 0 else 1 + 100 / -x if x < 0 else np.nan
+
+
+def dk_odds(c):
+    """Cuotas de DraftKings que ESPN publica en el calendario (1X2 y la línea principal de goles)."""
+    o = (c.get("odds") or [None])[0] or {}  # ESPN a veces manda [null]
+    ml, tot = o.get("moneyline") or {}, o.get("total") or {}
+    g = lambda d, k: _am((d.get(k) or {}).get("close", {}).get("odds"))
+    return {"DK1": g(ml, "home"), "DKX": g(ml, "draw"), "DK2": g(ml, "away"),
+            "DKOU": pd.to_numeric(o.get("overUnder"), errors="coerce"), "DKO": g(tot, "over"), "DKU": g(tot, "under")}
 
 
 def event_row(e, slug):
@@ -69,6 +88,7 @@ def event_row(e, slug):
         "HF": _stat(h, "foulsCommitted"), "AF": _stat(a, "foulsCommitted"),
         "HY": cards.get((h["team"]["id"], "Y"), 0), "AY": cards.get((a["team"]["id"], "Y"), 0),
         "HR": cards.get((h["team"]["id"], "R"), 0), "AR": cards.get((a["team"]["id"], "R"), 0),
+        **dk_odds(c),
     }
 
 
@@ -144,7 +164,8 @@ def match_detail(row, team_id):
 def _safe(fn, *a):
     try:
         return fn(*a)
-    except Exception:
+    except Exception as e:
+        print(f"[espn] {fn.__name__}: {type(e).__name__}: {e}", flush=True)
         return None
 
 
@@ -223,7 +244,8 @@ def style(log):
 def today(slug, ttl=20):
     try:
         return espn(f"{slug}/scoreboard", ttl).get("events", [])
-    except Exception:
+    except Exception as e:
+        print(f"[espn] en vivo {slug}: {e}", flush=True)
         return []
 
 

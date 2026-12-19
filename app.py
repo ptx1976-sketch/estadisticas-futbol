@@ -98,12 +98,46 @@ def load():
     return res, models, fx.sort_values(["Date", "Time"]).reset_index(drop=True)
 
 
+# solo lo que ofrecen las casas de apuestas (tiros, faltas y paradas quedan en la calculadora de la ficha)
+CASA = {"1X2", "Doble oportunidad", "Ambos marcan", "Goles totales", "Goles equipo", "Hándicap", "Córners", "Amarillas"}
+GRUPO_TIPO = {"1X2": "Resultado", "Doble oportunidad": "Resultado", "Hándicap": "Resultado", "Goles totales": "Goles",
+              "Ambos marcan": "Goles", "Goles equipo": "Goles", "Córners": "Córners", "Amarillas": "Tarjetas"}
+CUOTA_MIN = 1.50  # nada de cuotas 1,05-1,40: no compensan
+
+
+def mercados_casa(markets, r):
+    """Quita los mercados que no venden las casas y, si football-data no trae cuota, pone la de DraftKings (vía ESPN)."""
+    dk = {"1 (gana local)": r.get("DK1"), "X (empate)": r.get("DKX"), "2 (gana visitante)": r.get("DK2")}
+    if pd.notna(r.get("DKOU", np.nan)):
+        dk |= {f"Más de {r['DKOU']:g} goles": r.get("DKO"), f"Menos de {r['DKOU']:g} goles": r.get("DKU")}
+    out = []
+    for m in markets:
+        if m["Tipo"] not in CASA:
+            continue
+        q = dk.get(m["Mercado"])
+        if not m["Cuota"] and q is not None and pd.notna(q) and q > 1:
+            m = {**m, "Cuota": round(float(q), 2)}
+        out.append(m)
+    return out
+
+
+def sustanciosas(d, pmin=0.0, cmin=CUOTA_MIN):
+    """Cuota ≥ cmin (la real si la hay, si no la justa) y una sola selección por grupo y partido: la más probable."""
+    if d.empty:
+        return d
+    c = pd.to_numeric(d["Cuota"], errors="coerce").fillna(1 / d["Prob"])
+    d = d[(c >= cmin) & (d["Prob"] >= pmin)]
+    clave = ["idx", "_g"] if "idx" in d else ["_g"]
+    return d.assign(_g=d["Tipo"].map(GRUPO_TIPO)).sort_values("Prob", ascending=False).drop_duplicates(clave).drop(columns="_g")
+
+
 @st.cache_data(ttl=3 * 3600)
 def all_picks():
     _, models, fx = load()
     rows, preds = [], {}
     for idx, r in fx.iterrows():
         p = models[r["Div"]].predict(r["HomeTeam"], r["AwayTeam"], odds=r if r["Div"] in data.LEAGUES else None)
+        p["markets"] = mercados_casa(p["markets"], r)
         preds[idx] = p
         for m in p["markets"]:
             rows.append({"idx": idx, "Fecha y hora": f'{r["Date"]:%d/%m} {r["Time"]}',
@@ -160,17 +194,7 @@ GLOBAL_CSS = """<style>
 .topbar{display:flex;align-items:center;gap:.55rem;background:linear-gradient(90deg,#16213F,#2B4BD1);
   color:#fff;padding:.6rem .9rem;border-radius:12px}
 .topbar b{font-size:1.08rem;letter-spacing:.2px}.topbar span{margin-left:auto;opacity:.8;font-size:.78rem}
-/* menú principal: pestañas con subrayado, desplazables en el móvil */
-.st-key-topnav [data-testid="stButtonGroup"]>div{flex-wrap:nowrap;overflow-x:auto;gap:0;width:100%;
-  border-bottom:1px solid #2A3140;scrollbar-width:none}
-.st-key-topnav button{border:none!important;border-radius:0!important;background:transparent!important;
-  box-shadow:none!important;border-bottom:3px solid transparent!important;padding:.45rem .8rem!important;
-  white-space:nowrap;color:#AAB2C2!important;font-weight:600;flex:0 0 auto!important;min-width:max-content!important;width:auto!important}
-.st-key-topnav [data-testid="stButtonGroup"],.st-key-topnav [data-testid="stButtonGroup"] *{max-width:none}
-.st-key-topnav{overflow-x:auto;scrollbar-width:none}
 @media (max-width:640px){.forma i{width:16px;height:16px;font-size:.6rem}.mh-eq{font-size:.85rem}.mh-eq img{width:44px;height:44px}}
-.st-key-topnav button[kind="segmented_controlActive"],.st-key-topnav button[data-testid="stBaseButton-segmented_controlActive"]{
-  border-bottom-color:#3D6BFF!important;color:#fff!important}
 /* sub-pestañas (partido, equipo, liga) */
 .stTabs [data-baseweb="tab-list"]{overflow-x:auto;scrollbar-width:none;gap:.2rem}
 .stTabs [data-baseweb="tab"]{font-weight:600;white-space:nowrap;padding:0 .55rem}
@@ -200,8 +224,7 @@ GLOBAL_CSS = """<style>
   align-items:center;justify-content:center;font-size:.7rem;font-weight:700;color:#fff}
 .forma .V{background:#1FA45B}.forma .E{background:#7A8292}.forma .D{background:#D9364A}
 .st-key-lado [data-testid="stButtonGroup"]>div{width:100%}.st-key-lado button{flex:1}
-/* armonía y visibilidad: el mismo «activo» azul en pastillas y segmentos (el menú superior conserva su subrayado) */
-.st-key-topnav button{font-size:.95rem!important;color:#C9D1E0!important}
+/* armonía y visibilidad: el mismo «activo» azul en pastillas y segmentos */
 [data-testid="stBaseButton-pillsActive"],[data-testid="stBaseButton-segmented_controlActive"]{
   background:#3D6BFF!important;border-color:#3D6BFF!important;color:#fff!important}
 [data-testid="stBaseButton-pills"],[data-testid="stBaseButton-segmented_control"]{color:#C9D1E0!important;font-weight:600}
@@ -247,6 +270,9 @@ ss = st.session_state
 for _k, _v in (("nav", "Partidos"), ("partido", None), ("equipo", None), ("liga", None), ("hist", []), ("selgen", 0),
                ("ia_partido", None)):
     ss.setdefault(_k, _v)
+if st.query_params.get("nav") in SECC:  # el botón 🤖 del APK abre ?nav=Asistente
+    ss["nav"] = st.query_params["nav"]
+    del st.query_params["nav"]
 
 
 def flag(slug):
@@ -586,9 +612,12 @@ def _buscar():
 
 st.selectbox("Buscar equipo", list(_eqs), index=None, key="buscar", on_change=_buscar, label_visibility="collapsed",
              placeholder="🔍  Buscar equipo", format_func=lambda t: f"{_eqs[t][0]}  ·  {E.COMPS.get(_eqs[t][1], '')}")
-with st.container(key="topnav"):
-    st.segmented_control("Menú", SECC, key="nav", required=True, label_visibility="collapsed", on_change=cambio_nav,
-                         format_func=lambda x: f"{ICON[x]} {x}")
+with st.container(key="topnav", horizontal=True, vertical_alignment="center"):
+    # desplegable sin teclado (filter_mode=None): sin scroll lateral en el móvil
+    st.selectbox("Sección", SECC, key="nav", label_visibility="collapsed", on_change=cambio_nav, filter_mode=None,
+                 format_func=lambda x: f"{ICON[x]} {x}")
+    st.button("Asistente", icon=":material/smart_toy:", key="btn_asistente", on_click=ir, args=("Asistente",),
+              disabled=ss["nav"] == "Asistente", width="content")
 NAV = ss["nav"]
 ss["_nav"] = NAV
 
@@ -679,7 +708,7 @@ def pagina_partido(mid):
             a.markdown("**Resultados más probables**")
             a.dataframe(pd.DataFrame([(s, pct(v)) for v, s in top], columns=["Marcador", "Prob"]), hide_index=True)
             b.markdown("**Mejores selecciones del partido**")
-            m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False).head(6)
+            m = sustanciosas(pd.DataFrame(p["markets"]))
             m["Cuota justa"] = 1 / m["Prob"]
             m["Prob"] = (m["Prob"] * 100).round(1)
             b.dataframe(m[[c for c in ("Mercado", "Prob", "Cuota", "Cuota justa") if c in m]], hide_index=True,
@@ -721,13 +750,13 @@ def pagina_partido(mid):
             if not empezado and len(teams) == 2:
                 fueras_juego(teams, slug)
             comparativa(i, p)
-            st.markdown("**Todos los mercados**")
-            m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
-            m["Cuota justa"] = 1 / m["Prob"]
-            m["Prob"] = (m["Prob"] * 100).round(1)
-            grupos = ["Todos"] + [g for g in m["Tipo"].unique()] if "Tipo" in m else ["Todos"]
-            gsel = st.pills("Mercado", grupos, default="Todos", required=True, key=f"mg_{mid}", label_visibility="collapsed")
-            st.dataframe(m if gsel == "Todos" else m[m["Tipo"] == gsel], hide_index=True, height=420, column_config=PROB_COL)
+            with st.expander("Todos los mercados", icon=":material/list:"):
+                m = pd.DataFrame(p["markets"]).sort_values("Prob", ascending=False)
+                m["Cuota justa"] = 1 / m["Prob"]
+                m["Prob"] = (m["Prob"] * 100).round(1)
+                grupos = ["Todos"] + [g for g in m["Tipo"].unique()] if "Tipo" in m else ["Todos"]
+                gsel = st.pills("Mercado", grupos, default="Todos", required=True, key=f"mg_{mid}", label_visibility="collapsed")
+                st.dataframe(m if gsel == "Todos" else m[m["Tipo"] == gsel], hide_index=True, height=420, column_config=PROB_COL)
 
             with st.expander("Calculadora: cualquier estadística y cualquier línea", icon=":material/calculate:", expanded=True):
                 mdl = models[div]
@@ -877,8 +906,8 @@ def pagina_liga():
             v = st.segmented_control("Ver", ["Más probables", "⭐ Cuotas estrella"], default="Más probables", required=True,
                                      key=f"lgv_{div}", label_visibility="collapsed")
             if v == "Más probables":
-                f = picks[(picks["Liga"] == LNAME[div]) & (picks["Prob"] >= 0.7) & (picks["Cuota justa"] >= 1.2)]
-                tabla_picks(f.sort_values("Prob", ascending=False).head(40), f"lga_{div}")
+                f = sustanciosas(picks[picks["Liga"] == LNAME[div]], 0.45)
+                tabla_picks(f.head(40), f"lga_{div}")
             else:
                 g = fx[(fx["Div"] == div) & (fx["Date"] < hoy + pd.Timedelta(days=5))]
                 f = filas_estrella(g) if not g.empty else pd.DataFrame()
@@ -1147,24 +1176,29 @@ def pagina_apuestas():
         with st.popover("Filtros", icon=":material/tune:"):
             ligas = st.multiselect("Ligas", list(LNAME.values()), list(LNAME.values()), key="f_ligas")
             tipos = st.multiselect("Mercados", sorted(picks["Tipo"].unique()), sorted(picks["Tipo"].unique()), key="f_tipos")
-            st.caption("Probabilidad y cuota justa: solo en «Más probables».")
-            pmin = st.slider("Probabilidad mínima", 0.50, 0.95, 0.70, 0.01, key="f_pmin")
-            cmin = st.slider("Cuota justa mínima", 1.01, 3.0, 1.20, 0.01, key="f_cmin",
-                             help="Evita picks del tipo 'más de 0.5 goles' a cuota 1.05 que no compensan.")
+            st.caption("Probabilidad y cuota: solo en «Más probables».")
+            pmin = st.slider("Probabilidad mínima", 0.30, 0.66, 0.45, 0.01, key="f_pmin2",
+                             help="Con cuota 1,50 o más, la probabilidad no puede pasar del 66 %.")
+            cmin = st.slider("Cuota mínima", 1.50, 4.0, CUOTA_MIN, 0.05, key="f_cmin2",
+                             help="La cuota real de la casa si la hay; si no, la justa. Sin cuotas de 1,05-1,40 que no compensan.")
+            solo_real = st.toggle("Solo con cuota publicada por una casa de apuestas", key="f_real",
+                                  help="football-data (mejor de varias casas) o DraftKings. Córners y tarjetas no tienen.")
     if vista == "🆚 Tipsters":
         tipsters(ligas)
         return
     if vista != "Más probables":
         cuotas_estrella(ligas)
         return
-    f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos) & (picks["Prob"] >= pmin) & (picks["Cuota justa"] >= cmin)]
+    f = picks[picks["Liga"].isin(ligas) & picks["Tipo"].isin(tipos)]
+    f = sustanciosas(f[f["Cuota"].notna()] if solo_real else f, pmin, cmin)  # una por grupo y partido
     orden = st.segmented_control("Ordenar por", ["Próximos partidos primero", "Más probables primero"],
                                  default="Próximos partidos primero", key="orden", label_visibility="collapsed")
     f = f.sort_values(["ko", "Prob"], ascending=[True, False]) if orden != "Más probables primero" \
         else f.sort_values("Prob", ascending=False)
     st.subheader(f"Apuestas más probables ({len(f)})")
     st.caption("Goles anclados a las cuotas del mercado cuando las hay; córners/tarjetas por estadísticas. "
-               "Austria, Noruega, Suecia y competiciones UEFA: solo estadísticas (sin cuotas). 'Mejor cuota' incluye Betfair y casas no españolas.")
+               "Una selección por grupo (resultado, goles, córners, tarjetas) y partido. «Cuota»: la mejor de varias casas "
+               "(football-data, incluye Betfair y casas no españolas) o, si no hay, la de DraftKings; vacía = sin cuota publicada.")
     tabla_picks(f, "ap")
     st.subheader("Combinada sugerida")
     n = st.select_slider("Número de selecciones (de partidos distintos)", [2, 3, 4, 5], 3)

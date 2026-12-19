@@ -1,5 +1,5 @@
 """Descarga y caché de datos gratuitos: football-data.co.uk (resultados, stats, xG, cuotas) y ESPN (plantillas, lesiones, alineaciones)."""
-import hashlib, io, json, time, unicodedata
+import hashlib, io, json, os, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -9,6 +9,22 @@ import requests
 
 CACHE = Path(__file__).parent / "cache"
 CACHE.mkdir(exist_ok=True)
+MAX_TTL = 365 * 86400  # el TTL más largo (fichas de partidos terminados): lo más viejo ya no se reutiliza
+
+
+def limpiar_cache(ahora=None):
+    """Borra lo que ninguna petición va a reutilizar: copias de más de MAX_TTL (+1 mes) y temporales huérfanos."""
+    ahora = ahora or time.time()
+    borrados = 0
+    for f in CACHE.iterdir():
+        edad = ahora - f.stat().st_mtime
+        if edad > MAX_TTL + 30 * 86400 or (f.suffix == ".tmp" and edad > 3600):
+            f.unlink(missing_ok=True)
+            borrados += 1
+    return borrados
+
+
+limpiar_cache()
 
 # código football-data -> (nombre, slug ESPN)
 LEAGUES = {
@@ -44,7 +60,12 @@ def fetch(url, ttl):
     try:
         r = requests.get(url, timeout=12, headers={"User-Agent": "stats-app/1.0"})
         r.raise_for_status()
-        f.write_bytes(r.content)
+        tmp = f.with_name(f"{name}.{threading.get_ident()}.tmp")  # escritura atómica: un corte no deja la caché a medias
+        tmp.write_bytes(r.content)
+        try:
+            os.replace(tmp, f)
+        except OSError:  # Windows: otro hilo lo tiene abierto; la copia que gana vale igual
+            tmp.unlink(missing_ok=True)
         return r.content
     except requests.RequestException as e:
         print(f"[fetch] ERROR {url}: {e}", flush=True)
@@ -68,7 +89,8 @@ def results(div):
     def one(s):
         try:
             return _csv(f"{FD}/mmz4281/{s}/{div}.csv", 6 * 3600 if s == SEASONS[-1] else 30 * 86400).assign(Season=s)
-        except Exception:
+        except Exception as e:
+            print(f"[results] {div} {s}: {e}", flush=True)
             return None
     with ThreadPoolExecutor(3) as ex:
         parts = [d for d in ex.map(one, SEASONS) if d is not None]
