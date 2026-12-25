@@ -20,12 +20,12 @@ COMPS = {
 FINAL = "post"
 
 
-def _months(slug):
-    """Meses de la temporada actual de una competición, hasta el mes que viene."""
+def _months(slug, atras=0):
+    """Meses de la temporada actual de una competición (o desde `atras` años antes), hasta el mes que viene."""
     lg = espn(f"{slug}/scoreboard", 1800).get("leagues", [{}])[0]
     start = pd.Timestamp(lg.get("season", {}).get("startDate", pd.Timestamp.now() - pd.Timedelta(days=200))).tz_localize(None)
     end = pd.Timestamp.now() + pd.DateOffset(months=1)
-    return pd.period_range(start, end, freq="M")
+    return pd.period_range(start - pd.DateOffset(years=atras), end, freq="M")
 
 
 def _month_events(slug, m):
@@ -94,12 +94,15 @@ def event_row(e, slug):
 
 def season(slug):
     """Todos los partidos de la temporada de una competición (jugados y próximos)."""
-    jobs = [(slug, m) for m in _months(slug)]
-    with ThreadPoolExecutor(8) as ex:
-        evs = [e for lst in ex.map(lambda j: _month_events(*j), jobs) for e in lst]
-    rows = {e["id"]: event_row(e, slug) for e in evs}
-    if not rows:
-        return pd.DataFrame()
+    # ESPN anuncia la temporada nueva meses antes de que empiece: si una liga aún no ha jugado, se añade la anterior
+    for atras in (0, 1) if slug.endswith(".1") else (0,):
+        with ThreadPoolExecutor(8) as ex:
+            evs = [e for lst in ex.map(lambda m: _month_events(slug, m), _months(slug, atras)) for e in lst]
+        rows = {e["id"]: event_row(e, slug) for e in evs}
+        if any(r["estado"] == FINAL for r in rows.values()):
+            break
+    if not rows:  # con columnas: quien la usa lee m.HomeTeam, m.home_id… sin comprobar si está vacía
+        return pd.DataFrame(columns=["id", "slug", "Competición", "Date", "estado", "HomeTeam", "AwayTeam", "home_id", "away_id"])
     return pd.DataFrame(rows.values()).sort_values("Date").reset_index(drop=True)
 
 
