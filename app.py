@@ -10,12 +10,13 @@ import streamlit as st
 import importlib, os, sys
 # Streamlit Cloud, tras un git push, vuelve a ejecutar app.py pero deja en memoria los módulos viejos
 # (ImportError con funciones nuevas). Recargamos los nuestros si su archivo cambió; orden: data antes que espn_data.
-for _n in ("data", "espn_data", "model", "statarea", "tipstrr", "features"):
+for _n in ("data", "espn_data", "model", "statarea", "tipstrr", "features", "boleto"):
     _m = sys.modules.get(_n)
     if _m and os.path.getmtime(_m.__file__) > getattr(_m, "_cargado", 0):
         _m = importlib.reload(_m)
         _m._cargado = time.time()
 
+import boleto
 import data
 import espn_data as E
 import features
@@ -1216,10 +1217,14 @@ def pagina_apuestas():
 
 
 # ===== Asistente (IA gratuita: Groq y, si falla, Gemini; la clave va en secrets o en variables de entorno) =====
+import base64
+
 import requests
 
 IA = [("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-120b"),
       ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", "gemini-flash-latest")]
+# las que leen imágenes (gpt-oss solo lee texto); primero las rápidas: los Gemini Flash grandes se atascan a ratos (2026-12-29)
+IA_VISION = [(*IA[1][:3], "gemini-flash-lite-latest"), (*IA[0][:3], "qwen/qwen3.8-27b"), (*IA[1][:3], "gemini-3.5-flash")]
 IA_MAX = 20  # mensajes por sesión: la URL es pública y la cuota gratuita es del dueño
 
 
@@ -1231,16 +1236,16 @@ def clave(nombre):
     return v or os.environ.get(nombre)
 
 
-def preguntar_ia(msgs):
+def preguntar_ia(msgs, ia=IA, espera=90, **extra):
     """Respuesta del primer proveedor con clave que conteste. Nunca muestra ni registra la clave."""
     err = "no hay ninguna clave configurada"
-    for nombre, url, env, modelo in IA:
+    for nombre, url, env, modelo in ia:
         k = clave(env)
         if not k:
             continue
         try:
-            r = requests.post(url, json={"model": modelo, "messages": msgs, "temperature": 0.3},
-                              headers={"Authorization": f"Bearer {k}"}, timeout=90)
+            r = requests.post(url, json={"model": modelo, "messages": msgs, "temperature": 0.3, **extra},
+                              headers={"Authorization": f"Bearer {k}"}, timeout=espera)
             r.raise_for_status()
             return r.json()["choices"][0]["message"]["content"], nombre
         except Exception as e:
@@ -1296,10 +1301,37 @@ def contexto_ia(mid=None):
     return "\n\n".join(partes)[:24000]  # shortcut: recorte por tamaño; si se queda corto, resumir por partes
 
 
+def analizar_boleto(img, nota=""):
+    """Captura de apuestas → (texto con la valoración, avisos para el APK)."""
+    cand = matches(list(E.COMPS))  # con las copas; también partidos en juego
+    cand = cand[(cand["estado"] != E.FINAL) & cand["Date"].between(ahora - pd.Timedelta(hours=3), ahora + pd.Timedelta(days=8))]  # más días no caben en Groq gratis
+    url = f"data:{img.type};base64,{base64.b64encode(img.getvalue()).decode()}"
+    txt, _ = preguntar_ia([{"role": "system", "content": boleto.INSTRUCCIONES}, {"role": "user", "content": [
+        {"type": "text", "text": boleto.lista(cand) + (f"\n\nNota del usuario: {nota}" if nota else "")},
+        {"type": "image_url", "image_url": {"url": url}}]}], IA_VISION, espera=35, reasoning_effort="low")
+    aps = boleto.leer(txt, set(cand["id"]))
+    if not aps:
+        return "No veo ninguna apuesta de fútbol en la imagen. Prueba con una captura más nítida del boleto.", {}
+    probs = []
+    for s in (s for a in aps for s in a["selecciones"]):
+        i = fx.index[fx["id"] == s["id"]]  # fx: sin empezar; en juego la probabilidad previa ya no vale
+        if i.empty:
+            probs.append((None, False))
+            continue
+        r = fx.loc[i[0]]
+        tid = {"local": r["home_id"], "visitante": r["away_id"]}
+        sq = lambda amb: E._safe(data.squad, liga_eq(tid[amb], SLUG[r["Div"]]), tid[amb])
+        probs.append(boleto.prob(s, preds[i[0]], models[r["Div"]], r["HomeTeam"], r["AwayTeam"], sq))
+    return boleto.informe(aps, probs, cand), boleto.avisos(aps, cand)
+
+
 def pagina_asistente():
     st.info("Pregúntale lo que quieras sobre los partidos y apuestas de la app: «¿qué apuesta sólida hay hoy?», «¿por qué el "
             "Betis tiene estrella?», «compárame el modelo con los tipsters»… Usa solo los datos de la app y una IA gratuita "
-            "(Groq o Gemini). No es un consejo financiero: ninguna IA gana a la casa de forma fiable.", icon=":material/smart_toy:")
+            "(Groq o Gemini). No es un consejo financiero: ninguna IA gana a la casa de forma fiable.\n\n"
+            "**📎 Sube una captura de tus apuestas** con el clip de abajo: activo los avisos de esos partidos en el móvil y te digo "
+            "qué probabilidad tienen. La imagen se envía a la IA (Google o Groq): recorta tu nombre y tu saldo.",
+            icon=":material/smart_toy:")
     ops = {None: "Ningún partido (solo las apuestas del día)"} | {
         r["id"]: f'{r["Date"]:%d/%m} {r["Time"]} · {r["HomeTeam"]} - {r["AwayTeam"]}' for _, r in fx.iterrows()}
     if ss.get("ia_partido") not in ops:
@@ -1320,9 +1352,26 @@ def pagina_asistente():
     if usados >= IA_MAX:
         st.caption(f"Límite de {IA_MAX} preguntas por sesión. Pulsa «Nueva conversación».")
         return
-    q = st.chat_input("Escribe tu pregunta…")
+    q = st.chat_input("Pregunta o adjunta tus apuestas…", accept_file=True, file_type=["png", "jpg", "jpeg", "webp"], max_upload_size=10)
     if not q:
         return
+    if q.files:
+        chat.append({"role": "user", "content": f"📷 Captura de mis apuestas. {q.text}".strip()})  # la imagen no se guarda
+        st.chat_message("user").markdown(chat[-1]["content"])
+        with st.chat_message("assistant"), st.spinner("Leyendo tus apuestas…"):
+            try:
+                txt, av = analizar_boleto(q.files[0], q.text)
+            except Exception as e:
+                chat.pop()
+                print(f"[boleto] {type(e).__name__}: {e}", flush=True)
+                st.error("No he podido leer la captura ahora mismo. Prueba otra vez o con una imagen más nítida.")
+                return
+            if av:  # solo en esta ejecución: repetirlo reactivaría avisos que el usuario haya quitado
+                st.html(boleto.script(av), unsafe_allow_javascript=True)
+            st.markdown(txt)
+            chat.append({"role": "assistant", "content": txt})
+        return
+    q = q.text
     chat.append({"role": "user", "content": q})
     st.chat_message("user").markdown(q)
     with st.chat_message("assistant"), st.spinner("Pensando…"):
