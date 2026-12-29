@@ -1306,10 +1306,20 @@ def analizar_boleto(img, nota=""):
     cand = matches(list(E.COMPS))  # con las copas; también partidos en juego
     cand = cand[(cand["estado"] != E.FINAL) & cand["Date"].between(ahora - pd.Timedelta(hours=3), ahora + pd.Timedelta(days=8))]  # más días no caben en Groq gratis
     url = f"data:{img.type};base64,{base64.b64encode(img.getvalue()).decode()}"
-    txt, _ = preguntar_ia([{"role": "system", "content": boleto.INSTRUCCIONES}, {"role": "user", "content": [
+    msgs = [{"role": "system", "content": boleto.INSTRUCCIONES}, {"role": "user", "content": [
         {"type": "text", "text": boleto.lista(cand) + (f"\n\nNota del usuario: {nota}" if nota else "")},
-        {"type": "image_url", "image_url": {"url": url}}]}], IA_VISION, espera=35, reasoning_effort="low")
-    aps = boleto.leer(txt, set(cand["id"]))
+        {"type": "image_url", "image_url": {"url": url}}]}]
+    errores = []
+    for ia in IA_VISION:  # de una en una: si contesta con un JSON cortado (Groq gratis: 1000 tokens/min) se prueba la siguiente
+        try:
+            # Groq gratis: sin tope reserva 2048 y rechaza la petición, y razonando gasta los 1000 antes de acabar el JSON
+            op = {"max_tokens": 1000, "reasoning_effort": "none"} if ia[0] == "Groq" else {"reasoning_effort": "low"}
+            aps = boleto.leer(preguntar_ia(msgs, [ia], espera=35, **op)[0], set(cand["id"]))
+            break
+        except Exception as e:
+            errores.append(str(e) if type(e) is RuntimeError else f"{ia[0]}: respuesta incompleta")
+    else:
+        raise RuntimeError(" · ".join(dict.fromkeys(errores)))
     if not aps:
         return "No veo ninguna apuesta de fútbol en la imagen. Prueba con una captura más nítida del boleto.", {}
     probs = []
@@ -1364,7 +1374,9 @@ def pagina_asistente():
             except Exception as e:
                 chat.pop()
                 print(f"[boleto] {type(e).__name__}: {e}", flush=True)
-                st.error("No he podido leer la captura ahora mismo. Prueba otra vez o con una imagen más nítida.")
+                st.error(f"No he podido leer la captura ({e}). " + (
+                    "Prueba otra vez en un minuto." if clave("GEMINI_API_KEY") else
+                    "Falta la clave `GEMINI_API_KEY` en Streamlit Cloud (Settings → Secrets): es la que mejor lee imágenes."))
                 return
             st.markdown(txt)
             if av:  # solo en esta ejecución: repetirlo reactivaría avisos que el usuario haya quitado

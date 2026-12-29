@@ -31,6 +31,7 @@ Devuelve SOLO un JSON con esta forma:
 - "ambito": "local" o "visitante" si la apuesta es de un equipo o de un jugador de ese equipo; "total" si suma los dos.
 - "linea" siempre con el medio: «3 o más» o «3+» = mas 2.5; «marca» o «recibe tarjeta» = mas 0.5; «menos de 3» = menos 2.5. Si pone «más de 2,5» = mas 2.5.
 - "parte": true si es solo de una parte o de un tramo de minutos.
+- Escribe el JSON en una sola línea y omite los campos que sean null o false: cuanto más corto, mejor.
 - No inventes nada que no se vea."""
 
 
