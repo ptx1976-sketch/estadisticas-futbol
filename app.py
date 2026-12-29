@@ -1329,7 +1329,7 @@ def pagina_asistente():
     st.info("Pregúntale lo que quieras sobre los partidos y apuestas de la app: «¿qué apuesta sólida hay hoy?», «¿por qué el "
             "Betis tiene estrella?», «compárame el modelo con los tipsters»… Usa solo los datos de la app y una IA gratuita "
             "(Groq o Gemini). No es un consejo financiero: ninguna IA gana a la casa de forma fiable.\n\n"
-            "**📎 Sube una captura de tus apuestas** con el clip de abajo: activo los avisos de esos partidos en el móvil y te digo "
+            "**📷 Sube una captura de tus apuestas** con el botón **+** de abajo: activo los avisos de esos partidos en el móvil y te digo "
             "qué probabilidad tienen. La imagen se envía a la IA (Google o Groq): recorta tu nombre y tu saldo.",
             icon=":material/smart_toy:")
     ops = {None: "Ningún partido (solo las apuestas del día)"} | {
@@ -1366,9 +1366,9 @@ def pagina_asistente():
                 print(f"[boleto] {type(e).__name__}: {e}", flush=True)
                 st.error("No he podido leer la captura ahora mismo. Prueba otra vez o con una imagen más nítida.")
                 return
+            st.markdown(txt)
             if av:  # solo en esta ejecución: repetirlo reactivaría avisos que el usuario haya quitado
                 st.html(boleto.script(av), unsafe_allow_javascript=True)
-            st.markdown(txt)
             chat.append({"role": "assistant", "content": txt})
         return
     q = q.text
