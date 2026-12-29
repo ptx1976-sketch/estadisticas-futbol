@@ -12,6 +12,7 @@ COMPS = {
     "eng.1": "Premier League", "esp.1": "LaLiga", "ger.1": "Bundesliga", "ita.1": "Serie A", "fra.1": "Ligue 1",
     "ned.1": "Eredivisie", "por.1": "Primeira Liga", "tur.1": "Süper Lig", "bel.1": "Pro League (Bélgica)",
     "aut.1": "Bundesliga Austria", "nor.1": "Eliteserien", "swe.1": "Allsvenskan",
+    "eng.2": "Championship", "esp.2": "LaLiga 2", "ger.2": "2. Bundesliga", "ita.2": "Serie B", "fra.2": "Ligue 2",
     "uefa.champions": "Champions League", "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
     "esp.copa_del_rey": "Copa del Rey", "eng.fa": "FA Cup", "eng.league_cup": "Copa de la Liga (ING)",
     "ger.dfb_pokal": "DFB Pokal", "ita.coppa_italia": "Coppa Italia", "fra.coupe_de_france": "Copa de Francia",
@@ -95,7 +96,7 @@ def event_row(e, slug):
 def season(slug):
     """Todos los partidos de la temporada de una competición (jugados y próximos)."""
     # ESPN anuncia la temporada nueva meses antes de que empiece: si una liga aún no ha jugado, se añade la anterior
-    for atras in (0, 1) if slug.endswith(".1") else (0,):
+    for atras in (0, 1) if slug.endswith((".1", ".2")) else (0,):
         with ThreadPoolExecutor(8) as ex:
             evs = [e for lst in ex.map(lambda m: _month_events(slug, m), _months(slug, atras)) for e in lst]
         rows = {e["id"]: event_row(e, slug) for e in evs}

@@ -48,7 +48,7 @@ def matches(slugs):
 
 @st.cache_data(ttl=6 * 3600)
 def liga_de(team_id):
-    """Liga cubierta en la que juega un equipo (None si no está en ninguna de las 12)."""
+    """Liga cubierta en la que juega un equipo (None si no está en ninguna)."""
     for s in SLUG.values():
         if s not in UEFA:
             m = season(s)
@@ -63,7 +63,7 @@ def liga_eq(team_id, slug):
 
 
 def comps_for(slug, team_id=None):
-    """Liga + copas del mismo país + competiciones UEFA (no hace falta descargar las 23)."""
+    """Liga + copas del mismo país + competiciones UEFA (no hace falta descargarlas todas)."""
     pre = liga_eq(team_id, slug).split(".")[0] if team_id else slug.split(".")[0]
     return [s for s in E.COMPS if s.split(".")[0] == pre or s.startswith("uefa.")]
 
@@ -72,7 +72,7 @@ def comps_for(slug, team_id=None):
 def load():
     with ThreadPoolExecutor(5) as ex:
         res = dict(zip(data.LEAGUES, ex.map(data.results, data.LEAGUES)))
-    allm = matches(list(SLUG.values()))  # las 12 ligas + UEFA en ESPN: calendario completo
+    allm = matches(list(SLUG.values()))  # las ligas + UEFA en ESPN: calendario completo
     for slug in SOLO_ESPN:
         res[slug] = allm[(allm.slug == slug) & (allm.estado == E.FINAL)].reset_index(drop=True)
     models = {d: LeagueModel(df) for d, df in res.items() if len(df) > 20}
@@ -419,7 +419,7 @@ def comparar_equipos(teams, home, away, slug, mid):
     m = {s: l.select_dtypes("number").mean() for s, l in logs.items()}
     st.caption(f"Media por partido, temporada en todas las competiciones · {home}: {len(logs['home'])} PJ · {away}: {len(logs['away'])} PJ")
     for i, (g, cols) in enumerate(GRUPOS.items()):
-        cols = [c for c in cols if c in m["home"] and (m["home"][c] or m["away"][c])]
+        cols = [c for c in cols if c in m["home"] and c in m["away"] and (m["home"][c] or m["away"][c])]
         if cols:
             with st.expander(g, expanded=i == 0):
                 cmp_bars([(c.replace(" (rival)", " concedidos").replace("Goles concedidos", "Goles encajados"),

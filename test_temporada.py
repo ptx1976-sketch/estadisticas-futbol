@@ -24,7 +24,7 @@ def simula(inicio, eventos):
 viejo, nuevo = ev("1", jugado, "post"), ev("2", hoy, "pre")
 for inicio in (hoy + pd.Timedelta(days=7), hoy + pd.DateOffset(months=3), hoy - pd.Timedelta(days=1)):  # antes y después de empezar el año
     simula(inicio, [viejo])
-    assert list(E.season("swe.1").id) == ["1"], inicio
+    assert list(E.season("swe.1").id) == list(E.season("esp.2").id) == ["1"], inicio
 simula(hoy - pd.Timedelta(days=1), [viejo, nuevo])
 assert list(E.season("swe.1").id) == ["1", "2"]
 assert list(E.season("esp.copa_del_rey").id) == ["2"]  # las copas no arrastran la edición anterior

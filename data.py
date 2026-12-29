@@ -37,6 +37,12 @@ LEAGUES = {
     "P1": ("Primeira Liga", "por.1"),
     "T1": ("Süper Lig", "tur.1"),
     "B1": ("Pro League (Bélgica)", "bel.1"),
+    # segundas divisiones con todas las estadísticas, xG y cuotas
+    "E1": ("Championship", "eng.2"),
+    "SP2": ("LaLiga 2", "esp.2"),
+    "D2": ("2. Bundesliga", "ger.2"),
+    "I2": ("Serie B", "ita.2"),
+    "F2": ("Ligue 2", "fra.2"),
 }
 # sin estadísticas en football-data: se modelan con datos de ESPN (sin cuotas)
 ESPN_ONLY = {"aut.1": "Bundesliga Austria", "nor.1": "Eliteserien", "swe.1": "Allsvenskan"}
